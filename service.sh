@@ -1,0 +1,66 @@
+#!/system/bin/sh
+# batt_spoof service.sh — 兜底重试 + 启动动态 uevent 刷新守护
+# 优化：不再固定先 sleep 20。
+#   1) service 阶段开始时若已全部挂载（post-fs-data 成功），立即刷新隐藏并启动守护；
+#   2) 若未挂载，先立即重试一次 post-fs-data.sh，仍失败才最多再等 5 轮（每轮 20s）；
+#   3) 挂载齐备后，若 ENABLE_STD_UEVENT=1，启动 uevent_daemon.sh（幂等，不重复启动）。
+case "$0" in
+  */*) MODDIR=$(cd "${0%/*}" 2>/dev/null && pwd) || exit 1 ;;
+  *)   MODDIR=$(pwd) ;;
+esac
+# shellcheck disable=SC1091
+. "$MODDIR/config.sh"
+
+LOG="$MODDIR/mount.log"
+log() { echo "$(date '+%F %T') [service] $*" >> "$LOG"; }
+
+all_mounted() {
+  ok=1
+  while IFS='|' read -r _name dst _mode _owner; do
+    [ -n "$dst" ] || continue
+    if ! is_mounted "$dst"; then
+      ok=0
+      break
+    fi
+  done <<EOF
+$(target_specs)
+EOF
+  return $((1 - ok))
+}
+
+if all_mounted; then
+  log "all targets already mounted; skip retry"
+else
+  log "not all targets mounted; retry post-fs-data now"
+  sh "$MODDIR/post-fs-data.sh"
+  i=0
+  while [ $i -lt 5 ] && ! all_mounted; do
+    sleep 20
+    sh "$MODDIR/post-fs-data.sh"
+    i=$((i+1))
+  done
+  if ! all_mounted; then
+    log "WARNING: not all targets mounted after retries"
+  fi
+fi
+
+# 刷新挂载隐藏列表（幂等；覆盖 post-fs-data 之后才补挂成功的场景）
+if [ "$ENABLE_MOUNT_HIDE" = "1" ]; then
+  if apply_mount_hide "$MODDIR"; then
+    log "mount hide refreshed"
+  else
+    log "mount hide unavailable (ksud not found)"
+  fi
+fi
+
+if [ "$ENABLE_STD_UEVENT" = "1" ]; then
+  pidfile="$MODDIR/daemon.pid"
+  if [ -f "$pidfile" ]; then
+    pid=$(cat "$pidfile" 2>/dev/null)
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      exit 0
+    fi
+  fi
+  setsid sh "$MODDIR/uevent_daemon.sh" >>"$LOG" 2>&1 </dev/null &
+fi
+exit 0

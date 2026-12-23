@@ -1,0 +1,5 @@
+fake/
+stage/
+mount.log
+daemon.pid
+*.zip
