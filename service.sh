@@ -11,6 +11,11 @@ esac
 # shellcheck disable=SC1091
 . "$MODDIR/config.sh"
 
+# 默认不启用：什么都不做
+if [ "$ENABLED" != "1" ]; then
+  exit 0
+fi
+
 LOG="$MODDIR/mount.log"
 log() { echo "$(date '+%F %T') [service] $*" >> "$LOG"; }
 
@@ -53,14 +58,13 @@ if [ "$ENABLE_MOUNT_HIDE" = "1" ]; then
   fi
 fi
 
-if [ "$ENABLE_STD_UEVENT" = "1" ]; then
-  pidfile="$MODDIR/daemon.pid"
-  if [ -f "$pidfile" ]; then
-    pid=$(cat "$pidfile" 2>/dev/null)
-    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-      exit 0
-    fi
+# 启用后统一启动守护进程：负责动态 uevent、静态文件自恢复、历史数据改写
+pidfile="$MODDIR/daemon.pid"
+if [ -f "$pidfile" ]; then
+  pid=$(cat "$pidfile" 2>/dev/null)
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    exit 0
   fi
-  setsid sh "$MODDIR/uevent_daemon.sh" >>"$LOG" 2>&1 </dev/null &
 fi
+setsid sh "$MODDIR/uevent_daemon.sh" >>"$LOG" 2>&1 </dev/null &
 exit 0

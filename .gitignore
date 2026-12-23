@@ -2,4 +2,10 @@ fake/
 stage/
 mount.log
 daemon.pid
+settings.conf
+settings.conf.tmp
+history_state
+history_cfg
+history_json_state
+history_backup/
 *.zip

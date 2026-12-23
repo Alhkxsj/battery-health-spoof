@@ -20,6 +20,11 @@ esac
 # shellcheck disable=SC1091
 . "$MODDIR/config.sh"
 
+# 默认不启用：未在 WebUI 中开启时不挂载、不写日志、不动任何数据
+if [ "$ENABLED" != "1" ]; then
+  exit 0
+fi
+
 FAKE="$MODDIR/fake"
 STAGE="$MODDIR/stage"
 LOG="$MODDIR/mount.log"
@@ -59,6 +64,11 @@ RAW_FCC=$(( FCC - 10 * TARGET_HEALTH_PCT ))
 REAL_CAP=$(cat "$PSY/capacity" 2>/dev/null)
 case "$REAL_CAP" in ''|*[!0-9]*) REAL_CAP=100 ;; esac
 FAKE_RM=$(( FCC * REAL_CAP / 100 ))
+# 记录挂载前的真实循环次数，供历史数据改写按比例换算（FAKE_CYCLE 开启时用）
+if ! is_mounted "$PSY/cycle_count"; then
+  _read_line "$PSY/cycle_count"
+  case "$_v" in ''|*[!0-9]*) ;; *) printf '%s\n' "$_v" > "$STAGE/real_cycle" ;; esac
+fi
 
 # 核心 3 节点
 printf '%s\n' "$FCC" > "$STAGE/battery_fcc"

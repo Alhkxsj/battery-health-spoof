@@ -22,6 +22,14 @@ INTERVAL=3
 
 log() { echo "$(date '+%F %T') [daemon] $*" >> "$LOG"; }
 
+# 默认不启用时不运行
+if [ "$ENABLED" != "1" ]; then
+  exit 0
+fi
+
+# shellcheck disable=SC1091
+. "$MODDIR/history.sh"
+
 echo $$ > "$PIDFILE"
 trap 'rm -f "$PIDFILE"; exit 0' TERM INT
 
@@ -39,26 +47,31 @@ done <<EOF
 $(target_specs)
 EOF
 
-cur=$($INIT_NS cat "$FAKE/uevent" 2>/dev/null)
-log "started pid=$$ interval=${INTERVAL}s fcc=$FCC cycle=${FAKE_CYCLE:-real} static=[${STATIC_FILES# }]"
+cur=""
+if [ "$ENABLE_STD_UEVENT" = "1" ]; then
+  cur=$($INIT_NS cat "$FAKE/uevent" 2>/dev/null)
+fi
+log "started pid=$$ interval=${INTERVAL}s fcc=$FCC cycle=${FAKE_CYCLE:-real} static=[${STATIC_FILES# }] history=$ENABLE_HISTORY_SPOOF"
 
 while true; do
-  # 挂载被 cleanup/外部卸载后自动退出
-  if ! is_mounted "$PSY/uevent"; then
-    log "uevent not mounted; exit"
+  # 关闭模块或挂载被 cleanup/外部卸载后自动退出
+  if [ "$ENABLED" != "1" ] || ! is_mounted "$BATT/battery_fcc"; then
+    log "disabled or core mount gone; exit"
     break
   fi
 
   # 1) 动态 uevent：仅在内容变化时写盘
-  new=$(build_uevent "$FCC" 2>>"$LOG")
-  if [ -n "$new" ] && [ "$new" != "$cur" ]; then
-    if printf '%s\n' "$new" > "$STAGE/uevent" 2>>"$LOG" &&
-       $INIT_NS cp "$STAGE/uevent" "$FAKE/uevent" 2>>"$LOG"; then
-      chmod 644 "$STAGE/uevent" 2>/dev/null
-      $INIT_NS chmod 644 "$FAKE/uevent" 2>/dev/null
-      cur="$new"
-    else
-      log "uevent sync FAILED"
+  if [ "$ENABLE_STD_UEVENT" = "1" ]; then
+    new=$(build_uevent "$FCC" 2>>"$LOG")
+    if [ -n "$new" ] && [ "$new" != "$cur" ]; then
+      if printf '%s\n' "$new" > "$STAGE/uevent" 2>>"$LOG" &&
+         $INIT_NS cp "$STAGE/uevent" "$FAKE/uevent" 2>>"$LOG"; then
+        chmod 644 "$STAGE/uevent" 2>/dev/null
+        $INIT_NS chmod 644 "$FAKE/uevent" 2>/dev/null
+        cur="$new"
+      else
+        log "uevent sync FAILED"
+      fi
     fi
   fi
 
@@ -75,6 +88,11 @@ while true; do
       fi
     fi
   done
+
+  # 3) 历史数据改写（电池日志 CSV / 电池健康历史 JSON）
+  if [ "$ENABLE_HISTORY_SPOOF" = "1" ]; then
+    history_scan
+  fi
 
   sleep "$INTERVAL"
 done

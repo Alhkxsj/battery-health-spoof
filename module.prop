@@ -1,6 +1,6 @@
 id=batt_spoof
 name=Battery Health Display Spoof (PLC110)
-version=v0.3.0
-versionCode=4
+version=v0.4.0
+versionCode=5
 author=Alhkxsj
-description=Reversible sysfs display overlay for battery health (battery by @Alhkxsj on Coolapk/GitHub); no partition changes
+description=PLC110 battery health display overlay with WebUI (default off); can rewrite battery history logs; by @Alhkxsj on Coolapk/GitHub

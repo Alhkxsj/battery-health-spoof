@@ -1,12 +1,15 @@
 # batt_spoof config.sh — 共享配置（由 post-fs-data.sh / service.sh / uevent_daemon.sh / cleanup.sh source）
 
-# ===== 可调参数 =====
-# 目标健康度百分比（整数，推荐 75~80；默认 78）
+# ===== 可调参数（默认不启用，什么都不做） =====
+# 总开关：0=不启用（默认），1=启用显示伪装。可通过 WebUI 修改并立即应用。
+ENABLED=0
+
+# 目标健康度百分比（整数，推荐 75~80）
 TARGET_HEALTH_PCT=78
 
-# 是否伪造循环次数：留空 = 保留真实 656（推荐）；设为整数如 80 则同步覆盖循环相关节点
+# 是否伪造循环次数：留空 = 保留真实循环次数；设为整数如 80 则同步覆盖循环相关节点
 FAKE_CYCLE=""
-# FAKE_CYCLE 开启时 deep_dischg_counts 的假值（避免 1477 高深放次数与低循环矛盾）
+# FAKE_CYCLE 开启时 deep_dischg_counts 的假值（避免高深放次数与低循环矛盾）
 FAKE_DEEP_DISCHG=0
 
 # 扩展节点开关（1=启用，0=禁用）
@@ -20,12 +23,24 @@ ENABLE_STD_UEVENT=1
 # 说明：mountify 只隐藏其自身 overlay 挂载，不会处理本模块的 /sys bind mount；
 # 这里直接复用同一 KernelSU 内核机制（post-fs-data.sh / service.sh 自动注册）。
 ENABLE_MOUNT_HIDE=1
+# 历史数据改写：电池日志 CSV（/data/vendor/battery，由系统每 5 秒追加）与
+# 电池健康历史 JSON（com.oplus.battery/files/oshin_battery_health.json）。
+# 守护进程会改写已有历史记录，并持续修正之后新写入的记录。
+ENABLE_HISTORY_SPOOF=1
 KSUD_BIN="${KSUD_BIN:-/data/adb/ksud}"
+
+# WebUI 写入的覆盖配置（不存在时使用上面的默认值）
+if [ -n "$MODDIR" ] && [ -f "$MODDIR/settings.conf" ]; then
+  # shellcheck disable=SC1091
+  . "$MODDIR/settings.conf"
+fi
 
 # ===== 固定路径 =====
 BATT=/sys/class/oplus_chg/battery
 PSY=/sys/class/power_supply/battery
 COMMON=/sys/class/oplus_chg/common
+HISTORY_LOG_DIR="${HISTORY_LOG_DIR:-/data/vendor/battery}"
+OSHIN_JSON="${OSHIN_JSON:-/data/user_de/0/com.oplus.battery/files/oshin_battery_health.json}"
 
 # ===== 辅助函数 =====
 # 输出当前启用的覆盖目标规格：name|dst|mode|owner

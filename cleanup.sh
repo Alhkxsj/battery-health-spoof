@@ -1,6 +1,7 @@
 #!/system/bin/sh
 # batt_spoof cleanup.sh — 立即撤销全部显示层挂载（不删除模块文件）
 # 用法：su -c 'sh /data/adb/modules/batt_spoof/cleanup.sh'
+# 注意：这里只停掉挂载/守护进程；已经改写过的历史日志和健康记录不会还原。
 case "$0" in
   */*) MODDIR=$(cd "${0%/*}" 2>/dev/null && pwd) || exit 1 ;;
   *)   MODDIR=$(pwd) ;;
@@ -17,9 +18,9 @@ if [ -f "$PIDFILE" ]; then
   pid=$(cat "$PIDFILE" 2>/dev/null)
   if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
     kill "$pid" 2>/dev/null && echo "killed uevent daemon pid=$pid" || echo "kill FAILED pid=$pid"
-    # 守护进程可能正在 sleep(3)，等它退出（最多约 5 秒），超时则强杀
+    # 守护进程可能正在 sleep(3) 或首次改写历史文件，等它退出（最多约 15 秒），超时则强杀
     n=0
-    while [ $n -lt 25 ] && kill -0 "$pid" 2>/dev/null; do
+    while [ $n -lt 75 ] && kill -0 "$pid" 2>/dev/null; do
       sleep 0.2 2>/dev/null || sleep 1
       n=$((n+1))
     done

@@ -1,0 +1,527 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>电池健康显示</title>
+<style>
+  :root {
+    --bg: #f4f5f7;
+    --card: #ffffff;
+    --fg: #1c1e21;
+    --muted: #6b7075;
+    --line: #e4e7eb;
+    --accent: #2f6b4f;
+    --accent-soft: #e8f2ec;
+    --warn: #8a5a00;
+    --warn-soft: #fff4d6;
+    --danger: #b3261e;
+    --chip: #eef0f3;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #121315;
+      --card: #1c1e21;
+      --fg: #e9ebee;
+      --muted: #9aa0a6;
+      --line: #2d3034;
+      --accent: #6fbb92;
+      --accent-soft: #1e2e26;
+      --warn: #e0b25a;
+      --warn-soft: #33290f;
+      --danger: #ff6b60;
+      --chip: #26292d;
+    }
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans SC", sans-serif;
+    padding: calc(env(safe-area-inset-top) + 14px) 14px calc(env(safe-area-inset-bottom) + 24px);
+  }
+  .wrap { max-width: 560px; margin: 0 auto; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin: 2px 2px 14px; }
+  h1 { font-size: 20px; font-weight: 700; margin: 0; letter-spacing: .2px; }
+  .ver { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 14px;
+    margin-bottom: 12px;
+  }
+  .status-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+  .status-head span:first-child { font-size: 13px; color: var(--muted); }
+  .badge {
+    font-size: 12px;
+    font-weight: 600;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: var(--chip);
+    color: var(--muted);
+  }
+  .badge.on { background: var(--accent-soft); color: var(--accent); }
+  .big { display: flex; align-items: baseline; gap: 3px; }
+  .big b { font-size: 38px; line-height: 1.15; font-variant-numeric: tabular-nums; font-weight: 700; }
+  .big .pct { font-size: 17px; color: var(--muted); font-weight: 600; }
+  .big-sub { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; margin: 13px 0 4px; }
+  .grid > div { background: var(--chip); border-radius: 10px; padding: 8px 10px; min-width: 0; }
+  .grid label { display: block; font-size: 11.5px; color: var(--muted); }
+  .grid b { display: block; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .line { display: flex; justify-content: space-between; gap: 12px; padding: 8px 1px 0; font-size: 13px; }
+  .line span:first-child { color: var(--muted); }
+  .line span:last-child { text-align: right; }
+  h2 { font-size: 14px; font-weight: 650; margin: 0 0 10px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+  .row:first-of-type { border-top: 0; padding-top: 2px; }
+  .row .t { flex: 1; min-width: 0; }
+  .row .t b { display: block; font-size: 14px; font-weight: 550; }
+  .row .t small { display: block; font-size: 11.5px; color: var(--muted); margin-top: 1px; line-height: 1.4; }
+  .sw { position: relative; width: 42px; height: 24px; flex: 0 0 auto; }
+  .sw input { opacity: 0; width: 0; height: 0; position: absolute; }
+  .sw span { position: absolute; inset: 0; background: var(--line); border-radius: 999px; transition: background .15s; }
+  .sw span::after { content: ""; position: absolute; width: 18px; height: 18px; left: 3px; top: 3px; border-radius: 50%; background: #fff; transition: transform .15s; box-shadow: 0 1px 2px rgba(0,0,0,.25); }
+  .sw input:checked + span { background: var(--accent); }
+  .sw input:checked + span::after { transform: translateX(18px); }
+  .field { padding: 11px 0 3px; border-top: 1px solid var(--line); }
+  .field .top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+  .field .top b { font-size: 14px; font-weight: 550; }
+  .num { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+  input[type=number] {
+    width: 78px; padding: 5px 8px; font: inherit; font-size: 14px; color: var(--fg);
+    background: var(--bg); border: 1px solid var(--line); border-radius: 8px; text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  input[type=range] { width: 100%; accent-color: var(--accent); margin: 0; }
+  .hint { font-size: 11.5px; color: var(--muted); margin-top: 5px; }
+  details { margin-top: 8px; border-top: 1px solid var(--line); padding-top: 8px; }
+  summary { cursor: pointer; font-size: 13px; color: var(--muted); padding: 3px 0 5px; }
+  details .row { padding: 8px 0; }
+  details .row .t b { font-size: 13px; }
+  .note { font-size: 12px; color: var(--muted); line-height: 1.65; margin: 2px 3px 14px; }
+  .note p { margin: 0 0 4px; }
+  .actions { display: flex; gap: 10px; }
+  button {
+    flex: 1; padding: 12px 10px; font: inherit; font-size: 14.5px; font-weight: 600;
+    border-radius: 12px; border: 1px solid var(--line); background: var(--card); color: var(--fg);
+    cursor: pointer;
+  }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  @media (prefers-color-scheme: dark) { button.primary { color: #0d1712; } }
+  button:disabled { opacity: .55; }
+  button:active { transform: scale(.99); }
+  .toast {
+    position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 28px);
+    transform: translate(-50%, 12px); max-width: 86vw;
+    background: #23262a; color: #fff; font-size: 13px; padding: 9px 14px; border-radius: 10px;
+    opacity: 0; pointer-events: none; transition: opacity .18s, transform .18s; z-index: 9;
+    text-align: center;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>电池健康显示</h1>
+    <span class="ver" id="ver">PLC110</span>
+  </header>
+
+  <section class="card">
+    <div class="status-head">
+      <span>当前状态</span>
+      <span class="badge" id="badge">读取中</span>
+    </div>
+    <div class="big"><b id="bigPct">--</b><span class="pct">%</span></div>
+    <div class="big-sub" id="bigSub"></div>
+    <div class="grid">
+      <div><label>满充容量</label><b id="vFcc">--</b></div>
+      <div><label>设计容量</label><b id="vDesign">--</b></div>
+      <div><label>循环次数</label><b id="vCycle">--</b></div>
+      <div><label>当前电量</label><b id="vCap">--</b></div>
+    </div>
+    <div class="line"><span>后台守护</span><span id="vDaemon">--</span></div>
+    <div class="line"><span>显示挂载</span><span id="vMount">--</span></div>
+    <div class="line"><span>历史数据</span><span id="vHist">--</span></div>
+  </section>
+
+  <section class="card">
+    <h2>设置</h2>
+    <div class="row">
+      <div class="t">
+        <b>启用显示伪装</b>
+        <small>关闭时不挂载、不启动守护，也不改写任何数据</small>
+      </div>
+      <label class="sw"><input type="checkbox" id="fEnabled"><span></span></label>
+    </div>
+
+    <div class="field">
+      <div class="top">
+        <b>目标健康度</b>
+        <span class="num"><input type="number" id="fTargetNum" min="1" max="100" step="1"> %</span>
+      </div>
+      <input type="range" id="fTargetRange" min="1" max="100" step="1">
+      <div class="hint" id="predict">满充容量将显示为 -- mAh</div>
+    </div>
+
+    <div class="row">
+      <div class="t">
+        <b>同时伪装循环次数</b>
+        <small>关闭时保留真实循环次数</small>
+      </div>
+      <label class="sw"><input type="checkbox" id="fFakeCycle"><span></span></label>
+    </div>
+    <div class="field" id="cycleField" style="display:none">
+      <div class="top">
+        <b>循环次数</b>
+        <span class="num"><input type="number" id="fCycleNum" min="0" max="9999" step="1"> 次</span>
+      </div>
+      <div class="hint">会同步覆盖 cycle_count、battery_cc、battery_ui_cc、aging_ffc_data 和深放计数</div>
+    </div>
+
+    <div class="row">
+      <div class="t">
+        <b>改写历史数据</b>
+        <small>修正电池日志中的旧记录，并持续处理新写入的记录及电池健康历史</small>
+      </div>
+      <label class="sw"><input type="checkbox" id="fHistory"><span></span></label>
+    </div>
+
+    <div class="row">
+      <div class="t">
+        <b>隐藏显示挂载</b>
+        <small>普通应用看不到挂载；root 和系统服务不受影响</small>
+      </div>
+      <label class="sw"><input type="checkbox" id="fMountHide"><span></span></label>
+    </div>
+
+    <details>
+      <summary>高级选项</summary>
+      <div class="row">
+        <div class="t"><b>battery_log_content</b><small>日志快照里的 qmax / soh / rm / fcc</small></div>
+        <label class="sw"><input type="checkbox" id="fLogContent"><span></span></label>
+      </div>
+      <div class="row">
+        <div class="t"><b>bcc_parms</b><small>电量计 qmax 参数</small></div>
+        <label class="sw"><input type="checkbox" id="fBccParms"><span></span></label>
+      </div>
+      <div class="row">
+        <div class="t"><b>charge_full</b><small>标准 power_supply 满充容量</small></div>
+        <label class="sw"><input type="checkbox" id="fChargeFull"><span></span></label>
+      </div>
+      <div class="row">
+        <div class="t"><b>动态 uevent</b><small>实时刷新 uevent 中的 CHARGE_FULL，保留电量、温度、电流等动态字段</small></div>
+        <label class="sw"><input type="checkbox" id="fUevent"><span></span></label>
+      </div>
+    </details>
+  </section>
+
+  <div class="note">
+    <p>刷入后默认关闭，什么都不做。首次安装模块要重启一次，模块才会加载并显示这个界面。</p>
+    <p>之后的设置点「保存并应用」立即生效，不用重启；重启后会自动按保存的设置加载。</p>
+    <p>历史日志改写是直接改原文件，关闭模块后不会自动还原；原件备份在模块目录的 history_backup 里。</p>
+  </div>
+
+  <div class="actions">
+    <button id="btnApply" class="primary">保存并应用</button>
+    <button id="btnStop">停止并恢复</button>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+(function () {
+  'use strict';
+  var MOD = '/data/adb/modules/batt_spoof';
+  var $ = function (id) { return document.getElementById(id); };
+  var busy = false;
+  var design = 6700;
+
+  function shq(s) {
+    return "'" + String(s).replace(/'/g, "'\\''") + "'";
+  }
+
+  function kexec(cmd) {
+    return new Promise(function (resolve) {
+      if (typeof ksu === 'undefined' || !ksu.exec) {
+        resolve({ errno: -1, stdout: '', stderr: '未检测到 KernelSU 接口' });
+        return;
+      }
+      var cb = '__batt_cb_' + Date.now() + '_' + Math.floor(Math.random() * 1e6);
+      var done = false;
+      function finish(errno, stdout, stderr) {
+        if (done) return;
+        done = true;
+        try { delete window[cb]; } catch (e) { window[cb] = undefined; }
+        resolve({ errno: Number(errno) || 0, stdout: stdout || '', stderr: stderr || '' });
+      }
+      window[cb] = finish;
+      try {
+        var r = ksu.exec(cmd, '{}', cb);
+        if (r && typeof r.then === 'function') {
+          r.then(function (v) {
+            finish(v && v.errno !== undefined ? v.errno : 0, v && v.stdout, v && v.stderr);
+          }).catch(function (e) { finish(-1, '', String(e)); });
+        }
+      } catch (e) {
+        finish(-1, '', String(e));
+      }
+    });
+  }
+
+  var toastTimer;
+  function toast(msg, ms) {
+    var el = $('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.classList.remove('show'); }, ms || 2200);
+  }
+
+  function kv(text) {
+    var o = {};
+    String(text || '').split('\n').forEach(function (l) {
+      var i = l.indexOf('=');
+      if (i > 0) o[l.slice(0, i).trim()] = l.slice(i + 1).replace(/\r$/, '');
+    });
+    return o;
+  }
+
+  function readStatus() {
+    var lines = [
+      'MODDIR=' + shq(MOD),
+      '. "$MODDIR/config.sh" 2>/dev/null',
+      'echo "VER=$(grep -m1 \'^version=\' "$MODDIR/module.prop" 2>/dev/null | cut -d= -f2-)"',
+      'echo "ENABLED=$ENABLED"',
+      'echo "TARGET_HEALTH_PCT=$TARGET_HEALTH_PCT"',
+      'echo "FAKE_CYCLE=$FAKE_CYCLE"',
+      'echo "FAKE_DEEP_DISCHG=$FAKE_DEEP_DISCHG"',
+      'echo "ENABLE_LOG_CONTENT=$ENABLE_LOG_CONTENT"',
+      'echo "ENABLE_BCC_PARMS=$ENABLE_BCC_PARMS"',
+      'echo "ENABLE_STD_CHARGE_FULL=$ENABLE_STD_CHARGE_FULL"',
+      'echo "ENABLE_STD_UEVENT=$ENABLE_STD_UEVENT"',
+      'echo "ENABLE_MOUNT_HIDE=$ENABLE_MOUNT_HIDE"',
+      'echo "ENABLE_HISTORY_SPOOF=$ENABLE_HISTORY_SPOOF"',
+      'echo "DESIGN=$(cat "$BATT/design_capacity" 2>/dev/null)"',
+      'echo "FCC=$(cat "$BATT/battery_fcc" 2>/dev/null)"',
+      'echo "SOH=$(cat "$BATT/battery_soh" 2>/dev/null)"',
+      'echo "CYCLE=$(cat "$PSY/cycle_count" 2>/dev/null)"',
+      'echo "CAP=$(cat "$PSY/capacity" 2>/dev/null)"',
+      'echo "STATUS=$(cat "$PSY/status" 2>/dev/null)"',
+      'echo "ACTIVE=$(is_mounted "$BATT/battery_fcc" && echo 1 || echo 0)"',
+      'pid=""; [ -f "$MODDIR/daemon.pid" ] && pid=$(cat "$MODDIR/daemon.pid" 2>/dev/null)',
+      'if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo "DAEMON=1"; else echo "DAEMON=0"; fi',
+      'echo "HIST_LOGS=$(ls "$HISTORY_LOG_DIR"/battery-log-*.csv 2>/dev/null | wc -l | tr -d " ")"',
+      'echo "HIST_JSON=$([ -f "$OSHIN_JSON" ] && echo 1 || echo 0)"'
+    ];
+    return kexec(lines.join('\n') + '\necho __END__');
+  }
+
+  function paint() {
+    return new Promise(function (resolve) {
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(function () { setTimeout(resolve, 16); });
+      } else {
+        setTimeout(resolve, 16);
+      }
+    });
+  }
+
+  function setBusy(v, activeLabel) {
+    busy = v;
+    $('btnApply').disabled = v;
+    $('btnStop').disabled = v;
+    $('btnApply').textContent = (v && activeLabel === 'apply') ? '应用中...' : '保存并应用';
+    $('btnStop').textContent = (v && activeLabel === 'stop') ? '停止中...' : '停止并恢复';
+  }
+
+  function updatePredict() {
+    var t = parseInt($('fTargetRange').value, 10);
+    if (!(t >= 1 && t <= 100)) t = 78;
+    var d = parseInt(design, 10);
+    if (!(d > 0)) d = 6700;
+    var fcc = Math.round((d * t + 50) / 100);
+    $('predict').textContent = '满充容量将显示为 ' + fcc + ' mAh（设计容量 ' + d + ' mAh 保持不变）';
+  }
+
+  function syncTarget(from, normalize) {
+    var src = from === 'range' ? $('fTargetRange') : $('fTargetNum');
+    var n = parseInt(src.value, 10);
+    if (!(n >= 1 && n <= 100)) {
+      if (!normalize) return;
+      n = (n > 100) ? 100 : (n < 1 ? 1 : 78);
+    }
+    $('fTargetRange').value = n;
+    if (normalize || from === 'range') $('fTargetNum').value = n;
+    updatePredict();
+  }
+
+  function fillForm(s) {
+    $('ver').textContent = 'PLC110' + (s.VER ? ' · ' + s.VER : '');
+    $('fEnabled').checked = s.ENABLED === '1';
+    $('fTargetNum').value = s.TARGET_HEALTH_PCT || 78;
+    $('fTargetRange').value = s.TARGET_HEALTH_PCT || 78;
+    $('fFakeCycle').checked = !!s.FAKE_CYCLE;
+    $('fCycleNum').value = s.FAKE_CYCLE || 80;
+    $('fHistory').checked = s.ENABLE_HISTORY_SPOOF === '1';
+    $('fMountHide').checked = s.ENABLE_MOUNT_HIDE === '1';
+    $('fLogContent').checked = s.ENABLE_LOG_CONTENT === '1';
+    $('fBccParms').checked = s.ENABLE_BCC_PARMS === '1';
+    $('fChargeFull').checked = s.ENABLE_STD_CHARGE_FULL === '1';
+    $('fUevent').checked = s.ENABLE_STD_UEVENT === '1';
+    $('cycleField').style.display = $('fFakeCycle').checked ? '' : 'none';
+    updatePredict();
+  }
+
+  function renderStatus(s) {
+    var enabled = s.ENABLED === '1';
+    var active = s.ACTIVE === '1';
+    var daemon = s.DAEMON === '1';
+    var d = parseInt(s.DESIGN, 10);
+    if (d > 0) design = d;
+    var fcc = parseInt(s.FCC, 10);
+    var soh = parseInt(s.SOH, 10);
+    var pct = (fcc > 0 && d > 0) ? (fcc / d * 100) : NaN;
+    $('bigPct').textContent = isFinite(pct) ? pct.toFixed(0) : '--';
+    $('badge').textContent = active ? '已启用' : (enabled ? '未生效' : '未启用');
+    $('badge').className = 'badge' + (active ? ' on' : '');
+    if (active) {
+      $('bigSub').textContent = '当前显示：' + (s.SOH || '--') + '% · 目标 ' + (s.TARGET_HEALTH_PCT || '--') + '%';
+    } else if (enabled) {
+      $('bigSub').textContent = '已保存设置，但挂载尚未生效，可重新点「保存并应用」';
+    } else {
+      $('bigSub').textContent = '未启用，显示的是系统原始数据';
+    }
+    $('vFcc').textContent = (fcc > 0 ? fcc : '--') + ' mAh';
+    $('vDesign').textContent = (d > 0 ? d : '--') + ' mAh';
+    $('vCycle').textContent = (s.CYCLE || '--') + ' 次';
+    $('vCap').textContent = (s.CAP || '--') + '%' + (s.STATUS ? ' · ' + s.STATUS : '');
+    $('vDaemon').textContent = daemon ? '运行中' : '未运行';
+    $('vMount').textContent = active ? '已挂载' : '未挂载';
+    var hist = [];
+    if (s.HIST_LOGS && s.HIST_LOGS !== '0') hist.push('电池日志 ' + s.HIST_LOGS + ' 个');
+    if (s.HIST_JSON === '1') hist.push('健康历史');
+    if (s.ENABLE_HISTORY_SPOOF !== '1') {
+      $('vHist').textContent = '未开启';
+    } else if (!active) {
+      $('vHist').textContent = hist.length ? hist.join(' · ') + '（未启用）' : '无历史文件';
+    } else {
+      $('vHist').textContent = hist.length ? hist.join(' · ') + ' · 守护处理中' : '无历史文件';
+    }
+  }
+
+  function refresh(keepForm) {
+    return readStatus().then(function (r) {
+      if (r.errno !== 0 && !r.stdout) {
+        toast('读取状态失败：' + (r.stderr || '未知错误'));
+        return;
+      }
+      var s = kv(r.stdout);
+      renderStatus(s);
+      if (!keepForm) fillForm(s);
+    });
+  }
+
+  function buildSettings(enabled, s) {
+    var target = parseInt($('fTargetNum').value, 10);
+    if (!(target >= 1 && target <= 100)) target = 78;
+    var fakeOn = $('fFakeCycle').checked;
+    var fc = parseInt($('fCycleNum').value, 10);
+    if (!(fc >= 0 && fc <= 9999)) fc = 80;
+    var dd = parseInt(s.FAKE_DEEP_DISCHG, 10);
+    if (!(dd >= 0 && dd <= 999999)) dd = 0;
+    var values = [
+      'ENABLED=' + (enabled ? '1' : '0'),
+      'TARGET_HEALTH_PCT=' + target,
+      'FAKE_CYCLE=' + (fakeOn ? '"' + fc + '"' : '""'),
+      'FAKE_DEEP_DISCHG=' + dd,
+      'ENABLE_LOG_CONTENT=' + ($('fLogContent').checked ? '1' : '0'),
+      'ENABLE_BCC_PARMS=' + ($('fBccParms').checked ? '1' : '0'),
+      'ENABLE_STD_CHARGE_FULL=' + ($('fChargeFull').checked ? '1' : '0'),
+      'ENABLE_STD_UEVENT=' + ($('fUevent').checked ? '1' : '0'),
+      'ENABLE_MOUNT_HIDE=' + ($('fMountHide').checked ? '1' : '0'),
+      'ENABLE_HISTORY_SPOOF=' + ($('fHistory').checked ? '1' : '0')
+    ];
+    return values.join('\n') + '\n';
+  }
+
+  function apply(enabled) {
+    if (busy) return;
+    setBusy(true, enabled ? 'apply' : 'stop');
+    paint().then(function () {
+      return readStatus();
+    }).then(function (r) {
+      var s = kv(r.stdout);
+      var conf = buildSettings(enabled, s);
+      // 配置内容都经过数字/布尔校验，这里再按单引号安全写入
+      var lines = [
+        'MOD=' + shq(MOD),
+        'mkdir -p "$MOD"',
+        'cat > "$MOD/settings.conf.tmp" <<\'__BATT_EOF__\'',
+        conf + '__BATT_EOF__',
+        'mv "$MOD/settings.conf.tmp" "$MOD/settings.conf"',
+        'chmod 600 "$MOD/settings.conf" 2>/dev/null'
+      ];
+      if (enabled) {
+        lines.push(
+          'sh "$MOD/cleanup.sh" >/dev/null 2>&1',
+          'sh "$MOD/post-fs-data.sh" >/dev/null 2>&1; echo "POST_RC=$?"',
+          'sh "$MOD/service.sh" >/dev/null 2>&1; echo "SVC_RC=$?"'
+        );
+      } else {
+        lines.push(
+          'sh "$MOD/cleanup.sh" >/dev/null 2>&1; echo "POST_RC=0"',
+          'echo "SVC_RC=0"'
+        );
+      }
+      var cmd = lines.join('\n');
+      return kexec(cmd);
+    }).then(function (r) {
+      var o = kv(r.stdout);
+      if (r.errno !== 0 || (enabled && o.POST_RC && o.POST_RC !== '0')) {
+        toast('应用失败：' + (r.stderr || r.stdout || '未知错误'), 3200);
+      } else {
+        toast(enabled ? '已保存并生效' : '已停止，显示已恢复');
+      }
+      return new Promise(function (res) { setTimeout(res, 250); });
+    }).then(function () {
+      if (!enabled) $('fEnabled').checked = false;
+      return refresh(false);
+    }).catch(function (e) {
+      toast('操作失败：' + e, 3200);
+    }).then(function () {
+      setBusy(false);
+    });
+  }
+
+  $('fTargetRange').addEventListener('input', function () { syncTarget('range', true); });
+  $('fTargetNum').addEventListener('input', function () { syncTarget('num', false); });
+  $('fTargetNum').addEventListener('change', function () { syncTarget('num', true); });
+  $('fFakeCycle').addEventListener('change', function () {
+    $('cycleField').style.display = this.checked ? '' : 'none';
+  });
+  $('btnApply').addEventListener('click', function () {
+    apply($('fEnabled').checked);
+  });
+  $('btnStop').addEventListener('click', function () {
+    if (!confirm('停止并恢复原始显示？\n\n会卸载显示伪装、停止后台守护。已经改写过的历史日志不会还原。')) return;
+    $('fEnabled').checked = false;
+    apply(false);
+  });
+
+  if (typeof ksu !== 'undefined' && ksu.fullScreen) {
+    try { ksu.fullScreen(true); } catch (e) {}
+  }
+
+  refresh(false).catch(function (e) { toast('初始化失败：' + e, 3200); });
+  setInterval(function () {
+    if (document.hidden || busy) return;
+    refresh(true).catch(function () {});
+  }, 5000);
+})();
+</script>
+</body>
+</html>
