@@ -15,7 +15,11 @@ FAKE_DEEP_DISCHG=0
 # 扩展节点开关（1=启用，0=禁用）
 ENABLE_LOG_CONTENT=1
 ENABLE_BCC_PARMS=1
+# 标准满充容量（charge_full，以及存在且为正整数时的 energy_full）
 ENABLE_STD_CHARGE_FULL=1
+# 动态剩余容量（battery_rm / charge_counter / uevent 中 CHARGE_COUNTER）
+# 按真实 chip_soc（缺省用 capacity）与目标满充容量实时计算，避免剩余容量大于满充容量
+ENABLE_DYNAMIC_RM=1
 # 动态 uevent 刷新守护（service.sh 启动，post-fs-data.sh 先生成初始文件）
 ENABLE_STD_UEVENT=1
 # 挂载隐藏：通过 KernelSU 内置 kernel umount 列表，对未被授权 su 的普通 app
@@ -35,14 +39,88 @@ if [ -n "$MODDIR" ] && [ -f "$MODDIR/settings.conf" ]; then
   . "$MODDIR/settings.conf"
 fi
 
+# ===== 参数校验（防止手动改坏 settings.conf 导致算术报错或异常挂载） =====
+_clamp_bool() {
+  case "$1" in
+    1) echo 1 ;;
+    *) echo 0 ;;
+  esac
+}
+ENABLED=$(_clamp_bool "$ENABLED")
+ENABLE_LOG_CONTENT=$(_clamp_bool "$ENABLE_LOG_CONTENT")
+ENABLE_BCC_PARMS=$(_clamp_bool "$ENABLE_BCC_PARMS")
+ENABLE_STD_CHARGE_FULL=$(_clamp_bool "$ENABLE_STD_CHARGE_FULL")
+ENABLE_DYNAMIC_RM=$(_clamp_bool "$ENABLE_DYNAMIC_RM")
+ENABLE_STD_UEVENT=$(_clamp_bool "$ENABLE_STD_UEVENT")
+ENABLE_MOUNT_HIDE=$(_clamp_bool "$ENABLE_MOUNT_HIDE")
+ENABLE_HISTORY_SPOOF=$(_clamp_bool "$ENABLE_HISTORY_SPOOF")
+
+case "$TARGET_HEALTH_PCT" in
+  ''|*[!0-9]*) TARGET_HEALTH_PCT=78 ;;
+esac
+[ "$TARGET_HEALTH_PCT" -lt 1 ] && TARGET_HEALTH_PCT=1
+[ "$TARGET_HEALTH_PCT" -gt 100 ] && TARGET_HEALTH_PCT=100
+
+case "$FAKE_CYCLE" in
+  '') ;;
+  *[!0-9]*) FAKE_CYCLE="" ;;
+  *) [ "$FAKE_CYCLE" -gt 9999 ] && FAKE_CYCLE=9999 ;;
+esac
+
+case "$FAKE_DEEP_DISCHG" in
+  ''|*[!0-9]*) FAKE_DEEP_DISCHG=0 ;;
+  *) [ "$FAKE_DEEP_DISCHG" -gt 999999 ] && FAKE_DEEP_DISCHG=999999 ;;
+esac
+
 # ===== 固定路径 =====
-BATT=/sys/class/oplus_chg/battery
-PSY=/sys/class/power_supply/battery
-COMMON=/sys/class/oplus_chg/common
+BATT="${BATT:-/sys/class/oplus_chg/battery}"
+PSY="${PSY:-/sys/class/power_supply/battery}"
+COMMON="${COMMON:-/sys/class/oplus_chg/common}"
 HISTORY_LOG_DIR="${HISTORY_LOG_DIR:-/data/vendor/battery}"
 OSHIN_JSON="${OSHIN_JSON:-/data/user_de/0/com.oplus.battery/files/oshin_battery_health.json}"
 
 # ===== 辅助函数 =====
+# 日志体积上限（超过 256 KB 时保留最后 400 行）
+trim_log() {
+  _lf="$1"
+  [ -f "$_lf" ] || return 0
+  _lsz=$(wc -c < "$_lf" 2>/dev/null)
+  case "$_lsz" in ''|*[!0-9]*) return 0 ;; esac
+  if [ "$_lsz" -gt 262144 ]; then
+    if tail -n 400 "$_lf" > "$_lf.tmp" 2>/dev/null; then
+      mv "$_lf.tmp" "$_lf" 2>/dev/null || rm -f "$_lf.tmp"
+    else
+      rm -f "$_lf.tmp"
+    fi
+  fi
+}
+
+# 读取单行文本文件到变量 _v（不 fork cat；缺文件时返回空串）
+_read_line() {
+  _v=""
+  if [ -r "$1" ]; then
+    IFS= read -r _v < "$1" 2>/dev/null || true
+  fi
+}
+
+# 读取当前真实电量百分比（优先 chip_soc，与电池日志 batt_soc 口径一致）
+read_real_soc() {
+  _read_line "$BATT/chip_soc"
+  case "$_v" in
+    ''|*[!0-9]*) _read_line "$PSY/capacity" ;;
+  esac
+  case "$_v" in
+    ''|*[!0-9]*) _v=100 ;;
+  esac
+  [ "$_v" -gt 100 ] && _v=100
+}
+
+# 按目标 FCC 与实时真实 SOC 计算剩余容量（mAh，四舍五入，与 history.sh 一致）
+calc_rm() {
+  read_real_soc
+  echo "$(( ($1 * _v + 50) / 100 ))"
+}
+
 # 输出当前启用的覆盖目标规格：name|dst|mode|owner
 target_specs() {
   echo "battery_fcc|$BATT/battery_fcc|444|root"
@@ -50,7 +128,17 @@ target_specs() {
   echo "battery_ui_soh|$BATT/battery_ui_soh|644|system"
   [ "$ENABLE_LOG_CONTENT" = "1" ] && echo "battery_log_content|$BATT/battery_log_content|444|root"
   [ "$ENABLE_BCC_PARMS" = "1" ] && echo "bcc_parms|$BATT/bcc_parms|644|system"
-  [ "$ENABLE_STD_CHARGE_FULL" = "1" ] && echo "charge_full|$PSY/charge_full|444|root"
+  if [ "$ENABLE_STD_CHARGE_FULL" = "1" ]; then
+    echo "charge_full|$PSY/charge_full|444|root"
+    if [ -r "$PSY/energy_full" ]; then
+      _read_line "$PSY/energy_full"
+      case "$_v" in ''|*[!0-9]*|0) ;; *) echo "energy_full|$PSY/energy_full|444|root" ;; esac
+    fi
+  fi
+  if [ "$ENABLE_DYNAMIC_RM" = "1" ]; then
+    [ -r "$BATT/battery_rm" ] && echo "battery_rm|$BATT/battery_rm|444|root"
+    [ -r "$PSY/charge_counter" ] && echo "charge_counter|$PSY/charge_counter|444|root"
+  fi
   if [ -n "$FAKE_CYCLE" ]; then
     echo "cycle_count|$PSY/cycle_count|444|root"
     echo "battery_cc|$BATT/battery_cc|444|root"
@@ -69,6 +157,9 @@ all_target_dsts() {
   echo "$BATT/battery_log_content"
   echo "$BATT/bcc_parms"
   echo "$PSY/charge_full"
+  echo "$PSY/energy_full"
+  echo "$BATT/battery_rm"
+  echo "$PSY/charge_counter"
   echo "$PSY/cycle_count"
   echo "$BATT/battery_cc"
   echo "$BATT/battery_ui_cc"
@@ -77,47 +168,52 @@ all_target_dsts() {
   echo "$PSY/uevent"
 }
 
-# 读取单行文本文件到变量 _v（不 fork cat；缺文件时返回空串）
-_read_line() {
-  _v=""
-  if [ -r "$1" ]; then
-    IFS= read -r _v < "$1" 2>/dev/null || true
-  fi
-}
-
-# 按真实 power_supply 节点重建 uevent 文本，仅替换 CHARGE_FULL（及 CYCLE_COUNT）
+# 按真实 power_supply 节点重建 uevent 文本，替换 CHARGE_FULL（以及可选的 CYCLE_COUNT / CHARGE_COUNTER / ENERGY_FULL）
 # 优化：用 shell 内建 read 读取节点，避免每次刷新 fork 约 27 个 cat 进程。
 build_uevent() {
   fcc="$1"
+  rm_override="${2:-}"
+  ef_override="${3:-}"
   if [ -n "$FAKE_CYCLE" ]; then
     cycle="$FAKE_CYCLE"
   else
     _read_line "$PSY/cycle_count"; cycle="$_v"
   fi
-  _read_line "$PSY/type";              _type="$_v"
-  _read_line "$PSY/status";            _status="$_v"
-  _read_line "$PSY/health";            _health="$_v"
-  _read_line "$PSY/present";           _present="$_v"
-  _read_line "$PSY/charge_type";       _charge_type="$_v"
-  _read_line "$PSY/capacity";          _capacity="$_v"
-  _read_line "$PSY/voltage_ocv";       _voltage_ocv="$_v"
-  _read_line "$PSY/voltage_now";       _voltage_now="$_v"
-  _read_line "$PSY/voltage_max";       _voltage_max="$_v"
-  _read_line "$PSY/current_now";       _current_now="$_v"
-  _read_line "$PSY/temp";              _temp="$_v"
-  _read_line "$PSY/technology";        _technology="$_v"
-  _read_line "$PSY/charge_counter";    _charge_counter="$_v"
+  if [ -n "$rm_override" ]; then
+    _charge_counter=$((rm_override * 1000))
+  elif [ "$ENABLE_DYNAMIC_RM" = "1" ]; then
+    _rm_tmp=$(calc_rm "$fcc")
+    _charge_counter=$((_rm_tmp * 1000))
+  else
+    _read_line "$PSY/charge_counter"; _charge_counter="$_v"
+  fi
+  if [ -n "$ef_override" ]; then
+    _energy_full="$ef_override"
+  else
+    _read_line "$PSY/energy_full"; _energy_full="$_v"
+  fi
+  _read_line "$PSY/type";               _type="$_v"
+  _read_line "$PSY/status";             _status="$_v"
+  _read_line "$PSY/health";             _health="$_v"
+  _read_line "$PSY/present";            _present="$_v"
+  _read_line "$PSY/charge_type";        _charge_type="$_v"
+  _read_line "$PSY/capacity";           _capacity="$_v"
+  _read_line "$PSY/voltage_ocv";        _voltage_ocv="$_v"
+  _read_line "$PSY/voltage_now";        _voltage_now="$_v"
+  _read_line "$PSY/voltage_max";        _voltage_max="$_v"
+  _read_line "$PSY/current_now";        _current_now="$_v"
+  _read_line "$PSY/temp";               _temp="$_v"
+  _read_line "$PSY/technology";         _technology="$_v"
   _read_line "$PSY/charge_full_design"; _charge_full_design="$_v"
-  _read_line "$PSY/energy_full";       _energy_full="$_v"
-  _read_line "$PSY/model_name";        _model_name="$_v"
-  _read_line "$PSY/time_to_full_avg";  _time_to_full_avg="$_v"
-  _read_line "$PSY/time_to_full_now";  _time_to_full_now="$_v"
-  _read_line "$PSY/time_to_empty_avg"; _time_to_empty_avg="$_v"
-  _read_line "$PSY/power_now";         _power_now="$_v"
-  _read_line "$PSY/power_avg";         _power_avg="$_v"
-  _read_line "$PSY/charge_now";        _charge_now="$_v"
-  _read_line "$PSY/voltage_min";       _voltage_min="$_v"
-  _read_line "$PSY/capacity_level";    _capacity_level="$_v"
+  _read_line "$PSY/model_name";         _model_name="$_v"
+  _read_line "$PSY/time_to_full_avg";   _time_to_full_avg="$_v"
+  _read_line "$PSY/time_to_full_now";   _time_to_full_now="$_v"
+  _read_line "$PSY/time_to_empty_avg";  _time_to_empty_avg="$_v"
+  _read_line "$PSY/power_now";          _power_now="$_v"
+  _read_line "$PSY/power_avg";          _power_avg="$_v"
+  _read_line "$PSY/charge_now";         _charge_now="$_v"
+  _read_line "$PSY/voltage_min";        _voltage_min="$_v"
+  _read_line "$PSY/capacity_level";     _capacity_level="$_v"
   printf '%s\n' \
     "POWER_SUPPLY_NAME=battery" \
     "POWER_SUPPLY_TYPE=$_type" \

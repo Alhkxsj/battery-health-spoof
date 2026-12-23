@@ -2,7 +2,8 @@
 # batt_spoof post-fs-data.sh
 # 阶段 1+2：
 #   P0 核心：battery_fcc / battery_soh / battery_ui_soh
-#   P1 扩展：battery_log_content / bcc_parms / charge_full
+#   P1 扩展：battery_log_content / bcc_parms / charge_full / energy_full
+#   P1 动态剩余容量：battery_rm / charge_counter（由 uevent_daemon.sh 随真实 chip_soc 刷新）
 #   可选 FAKE_CYCLE：cycle_count / battery_cc / battery_ui_cc / aging_ffc_data / deep_dischg_counts
 #   P2 动态 uevent：先生成初始文件，service.sh 启动 uevent_daemon.sh 周期刷新
 # 可逆：重启或执行 cleanup.sh 即恢复，不写真实 sysfs/电量计/分区。
@@ -33,6 +34,7 @@ INIT_NS="nsenter -t 1 -m --"
 log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
 
 mkdir -p "$FAKE" "$STAGE"
+trim_log "$LOG"
 log "--- post-fs-data run start ---"
 
 # 1) 等待真实节点就绪（驱动/异步 probe；最多约 20 秒）
@@ -44,6 +46,7 @@ while [ $i -lt 40 ]; do
   [ "$ENABLE_LOG_CONTENT" = "1" ] && { [ -s "$BATT/battery_log_content" ] || ready=0; }
   [ "$ENABLE_BCC_PARMS" = "1" ] && { [ -s "$BATT/bcc_parms" ] || ready=0; }
   [ "$ENABLE_STD_CHARGE_FULL" = "1" ] && { [ -r "$PSY/charge_full" ] || ready=0; }
+  [ "$ENABLE_DYNAMIC_RM" = "1" ] && { [ -r "$BATT/chip_soc" ] || [ -r "$PSY/capacity" ] || ready=0; }
   [ "$ready" = "1" ] && break
   sleep 0.5 2>/dev/null || sleep 1
   i=$((i+1))
@@ -54,16 +57,16 @@ if [ "$ready" != "1" ]; then
 fi
 
 # 2) 计算目标值并生成暂存文件（/data 上，最终会被拷入带标签的 tmpfs）
-DESIGN=$(cat "$BATT/design_capacity" 2>/dev/null)
-[ -z "$DESIGN" ] && DESIGN=6700
+_read_line "$BATT/design_capacity"
+case "$_v" in ''|*[!0-9]*|0) DESIGN=6700 ;; *) DESIGN="$_v" ;; esac
 FCC=$(( (DESIGN * TARGET_HEALTH_PCT + 50) / 100 ))
 QMAX1=$(( FCC / 2 ))
 QMAX2=$(( FCC - QMAX1 ))
 RAW_FCC=$(( FCC - 10 * TARGET_HEALTH_PCT ))
 [ "$RAW_FCC" -lt 0 ] && RAW_FCC=0
-REAL_CAP=$(cat "$PSY/capacity" 2>/dev/null)
-case "$REAL_CAP" in ''|*[!0-9]*) REAL_CAP=100 ;; esac
-FAKE_RM=$(( FCC * REAL_CAP / 100 ))
+read_real_soc
+REAL_SOC="$_v"
+FAKE_RM=$(( (FCC * REAL_SOC + 50) / 100 ))
 # 记录挂载前的真实循环次数，供历史数据改写按比例换算（FAKE_CYCLE 开启时用）
 if ! is_mounted "$PSY/cycle_count"; then
   _read_line "$PSY/cycle_count"
@@ -94,9 +97,25 @@ if [ "$ENABLE_BCC_PARMS" = "1" ]; then
   }
 fi
 
-# P1：标准 charge_full（µAh）
+# P1：标准 charge_full（µAh）与 energy_full（与 bcc_parms 中 qmax_2 一致）
+EF_OVERRIDE=""
 if [ "$ENABLE_STD_CHARGE_FULL" = "1" ]; then
   printf '%s\n' "$(( FCC * 1000 ))" > "$STAGE/charge_full"
+  if [ -r "$PSY/energy_full" ]; then
+    _read_line "$PSY/energy_full"
+    case "$_v" in
+      ''|*[!0-9]*|0) ;;
+      *) EF_OVERRIDE="$QMAX2"; printf '%s\n' "$QMAX2" > "$STAGE/energy_full" ;;
+    esac
+  fi
+fi
+
+# P1：动态剩余容量（初始值；运行后由 uevent_daemon.sh 随真实 chip_soc 刷新）
+RM_OVERRIDE=""
+if [ "$ENABLE_DYNAMIC_RM" = "1" ]; then
+  RM_OVERRIDE="$FAKE_RM"
+  [ -r "$BATT/battery_rm" ] && printf '%s\n' "$FAKE_RM" > "$STAGE/battery_rm"
+  [ -r "$PSY/charge_counter" ] && printf '%s\n' "$(( FAKE_RM * 1000 ))" > "$STAGE/charge_counter"
 fi
 
 # 可选：FAKE_CYCLE 同步覆盖循环相关节点
@@ -114,11 +133,11 @@ fi
 
 # P2：动态 uevent 初始文件（运行后由 uevent_daemon.sh 周期重建）
 if [ "$ENABLE_STD_UEVENT" = "1" ]; then
-  build_uevent "$FCC" > "$STAGE/uevent"
+  build_uevent "$FCC" "$RM_OVERRIDE" "$EF_OVERRIDE" > "$STAGE/uevent"
 fi
 
 chmod 644 "$STAGE"/* 2>/dev/null
-log "target=${TARGET_HEALTH_PCT}% design=${DESIGN} fcc=${FCC} cap=${REAL_CAP} qmax=${QMAX1}/${QMAX2} raw_fcc=${RAW_FCC} cycle=${FAKE_CYCLE:-real}"
+log "target=${TARGET_HEALTH_PCT}% design=${DESIGN} fcc=${FCC} soc=${REAL_SOC} rm=${FAKE_RM} qmax=${QMAX1}/${QMAX2} raw_fcc=${RAW_FCC} cycle=${FAKE_CYCLE:-real} dyn_rm=${ENABLE_DYNAMIC_RM}"
 
 # 3) 确保带 sysfs_battery_supply 标签的 tmpfs 已挂在 init 命名空间的 $FAKE
 if awk -v d="$FAKE" '$5==d{f=1} END{exit !f}' /proc/1/mountinfo; then
@@ -135,13 +154,11 @@ fi
 # 4) 把暂存文件同步到 tmpfs，并 bind 挂载到 init 命名空间
 sync_one() {
   f="$1"; mode="$2"; owner="$3"
-  want=$(cat "$STAGE/$f" 2>/dev/null)
-  have=$($INIT_NS cat "$FAKE/$f" 2>/dev/null)
-  if [ -z "$want" ]; then
+  if [ ! -s "$STAGE/$f" ]; then
     log "empty stage file $f; skip"
     return 1
   fi
-  if [ "$want" != "$have" ]; then
+  if ! $INIT_NS cmp -s "$STAGE/$f" "$FAKE/$f" 2>/dev/null; then
     if $INIT_NS cp "$STAGE/$f" "$FAKE/$f" 2>>"$LOG"; then
       log "synced $f -> tmpfs"
     else

@@ -74,6 +74,8 @@
   .line { display: flex; justify-content: space-between; gap: 12px; padding: 8px 1px 0; font-size: 13px; }
   .line span:first-child { color: var(--muted); }
   .line span:last-child { text-align: right; }
+  .line span.warn { color: var(--warn); font-weight: 550; }
+  .big-sub.warn { color: var(--warn); }
   h2 { font-size: 14px; font-weight: 650; margin: 0 0 10px; }
   .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
   .row:first-of-type { border-top: 0; padding-top: 2px; }
@@ -121,6 +123,17 @@
     text-align: center;
   }
   .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  .sub-top { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
+  .log-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 0 8px; }
+  .log-bar span { font-size: 12px; color: var(--muted); }
+  button.mini { flex: 0 0 auto; padding: 4px 10px; font-size: 12px; font-weight: 550; border-radius: 8px; }
+  pre.log-box {
+    margin: 0; padding: 10px; border-radius: 10px; background: var(--chip); color: var(--fg);
+    font: 11.5px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    white-space: pre-wrap; word-break: break-all; max-height: 220px; overflow: auto;
+  }
+  .log-card summary { font-size: 13.5px; font-weight: 600; color: var(--fg); padding: 0; }
+  .log-card { padding: 12px 14px; }
 </style>
 </head>
 <body>
@@ -145,7 +158,9 @@
     </div>
     <div class="line"><span>后台守护</span><span id="vDaemon">--</span></div>
     <div class="line"><span>显示挂载</span><span id="vMount">--</span></div>
+    <div class="line"><span>挂载隐藏</span><span id="vHide">--</span></div>
     <div class="line"><span>历史数据</span><span id="vHist">--</span></div>
+    <div class="line"><span>历史备份</span><span id="vBak">--</span></div>
   </section>
 
   <section class="card">
@@ -179,7 +194,12 @@
         <b>循环次数</b>
         <span class="num"><input type="number" id="fCycleNum" min="0" max="9999" step="1"> 次</span>
       </div>
-      <div class="hint">会同步覆盖 cycle_count、battery_cc、battery_ui_cc、aging_ffc_data 和深放计数</div>
+      <div class="hint">会同步覆盖 cycle_count、battery_cc、battery_ui_cc 和 aging_ffc_data</div>
+      <div class="top sub-top">
+        <b>深放次数</b>
+        <span class="num"><input type="number" id="fDeepDischg" min="0" max="999999" step="1"> 次</span>
+      </div>
+      <div class="hint">对应 deep_dischg_counts，避免低循环配合过高深放计数</div>
     </div>
 
     <div class="row">
@@ -201,21 +221,36 @@
     <details>
       <summary>高级选项</summary>
       <div class="row">
-        <div class="t"><b>battery_log_content</b><small>日志快照里的 qmax / soh / rm / fcc</small></div>
+        <div class="t"><b>battery_log_content</b><small>日志快照里的 qmax / soh / rm / fcc（静态）</small></div>
         <label class="sw"><input type="checkbox" id="fLogContent"><span></span></label>
       </div>
       <div class="row">
-        <div class="t"><b>bcc_parms</b><small>电量计 qmax 参数</small></div>
+        <div class="t"><b>bcc_parms</b><small>电量计 qmax 参数（静态）</small></div>
         <label class="sw"><input type="checkbox" id="fBccParms"><span></span></label>
       </div>
       <div class="row">
-        <div class="t"><b>charge_full</b><small>标准 power_supply 满充容量</small></div>
+        <div class="t"><b>charge_full / energy_full</b><small>标准 power_supply 满充容量</small></div>
         <label class="sw"><input type="checkbox" id="fChargeFull"><span></span></label>
       </div>
       <div class="row">
-        <div class="t"><b>动态 uevent</b><small>实时刷新 uevent 中的 CHARGE_FULL，保留电量、温度、电流等动态字段</small></div>
+        <div class="t"><b>动态剩余容量</b><small>按实时电量同步 battery_rm、charge_counter 与 uevent，避免剩余容量大于满充容量</small></div>
+        <label class="sw"><input type="checkbox" id="fDynamicRm"><span></span></label>
+      </div>
+      <div class="row">
+        <div class="t"><b>动态 uevent</b><small>实时刷新 uevent 中的满充/剩余容量，保留电量、温度、电流等动态字段</small></div>
         <label class="sw"><input type="checkbox" id="fUevent"><span></span></label>
       </div>
+    </details>
+  </section>
+
+  <section class="card log-card">
+    <details id="logDetails">
+      <summary>运行日志</summary>
+      <div class="log-bar">
+        <span>最近 20 行（mount.log）</span>
+        <button type="button" id="btnLogRefresh" class="mini">刷新</button>
+      </div>
+      <pre class="log-box" id="logBox">展开后读取</pre>
     </details>
   </section>
 
@@ -302,6 +337,7 @@
       'echo "ENABLE_LOG_CONTENT=$ENABLE_LOG_CONTENT"',
       'echo "ENABLE_BCC_PARMS=$ENABLE_BCC_PARMS"',
       'echo "ENABLE_STD_CHARGE_FULL=$ENABLE_STD_CHARGE_FULL"',
+      'echo "ENABLE_DYNAMIC_RM=$ENABLE_DYNAMIC_RM"',
       'echo "ENABLE_STD_UEVENT=$ENABLE_STD_UEVENT"',
       'echo "ENABLE_MOUNT_HIDE=$ENABLE_MOUNT_HIDE"',
       'echo "ENABLE_HISTORY_SPOOF=$ENABLE_HISTORY_SPOOF"',
@@ -311,11 +347,33 @@
       'echo "CYCLE=$(cat "$PSY/cycle_count" 2>/dev/null)"',
       'echo "CAP=$(cat "$PSY/capacity" 2>/dev/null)"',
       'echo "STATUS=$(cat "$PSY/status" 2>/dev/null)"',
+      'mc=0; ec=0',
+      'while IFS="|" read -r _n _d _m _o; do',
+      '  [ -n "$_d" ] || continue',
+      '  ec=$((ec + 1))',
+      '  is_mounted "$_d" && mc=$((mc + 1))',
+      'done <<EOF',
+      '$(target_specs)',
+      'EOF',
+      'echo "MOUNTED_CNT=$mc"',
+      'echo "EXPECTED_CNT=$ec"',
       'echo "ACTIVE=$(is_mounted "$BATT/battery_fcc" && echo 1 || echo 0)"',
+      'hc=0',
+      'if [ -x "$KSUD_BIN" ]; then',
+      '  hc=$("$KSUD_BIN" kernel umount list 2>/dev/null | grep -oE "(batt_spoof/fake|/(battery_fcc|battery_soh|battery_ui_soh|battery_log_content|bcc_parms|charge_full|energy_full|battery_rm|charge_counter|cycle_count|battery_cc|battery_ui_cc|aging_ffc_data|deep_dischg_counts|battery/uevent))" | sort -u | wc -l | tr -d " ")',
+      'fi',
+      'echo "HIDE_CNT=${hc:-0}"',
       'pid=""; [ -f "$MODDIR/daemon.pid" ] && pid=$(cat "$MODDIR/daemon.pid" 2>/dev/null)',
       'if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo "DAEMON=1"; else echo "DAEMON=0"; fi',
       'echo "HIST_LOGS=$(ls "$HISTORY_LOG_DIR"/battery-log-*.csv 2>/dev/null | wc -l | tr -d " ")"',
-      'echo "HIST_JSON=$([ -f "$OSHIN_JSON" ] && echo 1 || echo 0)"'
+      'echo "HIST_JSON=$([ -f "$OSHIN_JSON" ] && echo 1 || echo 0)"',
+      'bc=0; bk=0',
+      'if [ -d "$MODDIR/history_backup" ]; then',
+      '  bc=$(find "$MODDIR/history_backup" -maxdepth 1 -type f 2>/dev/null | wc -l | tr -d " ")',
+      '  bk=$(du -sk "$MODDIR/history_backup" 2>/dev/null | awk "{print \\$1}")',
+      'fi',
+      'echo "HIST_BAK_CNT=${bc:-0}"',
+      'echo "HIST_BAK_KB=${bk:-0}"'
     ];
     return kexec(lines.join('\n') + '\necho __END__');
   }
@@ -343,7 +401,7 @@
     if (!(t >= 1 && t <= 100)) t = 78;
     var d = parseInt(design, 10);
     if (!(d > 0)) d = 6700;
-    var fcc = Math.round((d * t + 50) / 100);
+    var fcc = Math.floor((d * t + 50) / 100);
     $('predict').textContent = '满充容量将显示为 ' + fcc + ' mAh（设计容量 ' + d + ' mAh 保持不变）';
   }
 
@@ -366,11 +424,13 @@
     $('fTargetRange').value = s.TARGET_HEALTH_PCT || 78;
     $('fFakeCycle').checked = !!s.FAKE_CYCLE;
     $('fCycleNum').value = s.FAKE_CYCLE || 80;
+    $('fDeepDischg').value = s.FAKE_DEEP_DISCHG || 0;
     $('fHistory').checked = s.ENABLE_HISTORY_SPOOF === '1';
     $('fMountHide').checked = s.ENABLE_MOUNT_HIDE === '1';
     $('fLogContent').checked = s.ENABLE_LOG_CONTENT === '1';
     $('fBccParms').checked = s.ENABLE_BCC_PARMS === '1';
     $('fChargeFull').checked = s.ENABLE_STD_CHARGE_FULL === '1';
+    $('fDynamicRm').checked = s.ENABLE_DYNAMIC_RM === '1';
     $('fUevent').checked = s.ENABLE_STD_UEVENT === '1';
     $('cycleField').style.display = $('fFakeCycle').checked ? '' : 'none';
     updatePredict();
@@ -384,23 +444,59 @@
     if (d > 0) design = d;
     var fcc = parseInt(s.FCC, 10);
     var soh = parseInt(s.SOH, 10);
+    var target = parseInt(s.TARGET_HEALTH_PCT, 10);
     var pct = (fcc > 0 && d > 0) ? (fcc / d * 100) : NaN;
+    var mc = parseInt(s.MOUNTED_CNT, 10);
+    var ec = parseInt(s.EXPECTED_CNT, 10);
+    if (isNaN(mc)) mc = active ? 1 : 0;
+    if (isNaN(ec)) ec = 0;
+    var hc = parseInt(s.HIDE_CNT, 10);
+    if (isNaN(hc)) hc = 0;
     $('bigPct').textContent = isFinite(pct) ? pct.toFixed(0) : '--';
     $('badge').textContent = active ? '已启用' : (enabled ? '未生效' : '未启用');
     $('badge').className = 'badge' + (active ? ' on' : '');
+    var subWarn = false;
     if (active) {
-      $('bigSub').textContent = '当前显示：' + (s.SOH || '--') + '% · 目标 ' + (s.TARGET_HEALTH_PCT || '--') + '%';
+      if (soh > 0 && target > 0 && soh !== target) {
+        $('bigSub').textContent = '当前显示：' + soh + '%，与目标 ' + target + '% 不一致，点「保存并应用」刷新';
+        subWarn = true;
+      } else {
+        $('bigSub').textContent = '当前显示：' + (s.SOH || '--') + '% · 目标 ' + (s.TARGET_HEALTH_PCT || '--') + '%';
+      }
     } else if (enabled) {
       $('bigSub').textContent = '已保存设置，但挂载尚未生效，可重新点「保存并应用」';
+      subWarn = true;
     } else {
       $('bigSub').textContent = '未启用，显示的是系统原始数据';
     }
+    $('bigSub').className = 'big-sub' + (subWarn ? ' warn' : '');
     $('vFcc').textContent = (fcc > 0 ? fcc : '--') + ' mAh';
     $('vDesign').textContent = (d > 0 ? d : '--') + ' mAh';
     $('vCycle').textContent = (s.CYCLE || '--') + ' 次';
     $('vCap').textContent = (s.CAP || '--') + '%' + (s.STATUS ? ' · ' + s.STATUS : '');
     $('vDaemon').textContent = daemon ? '运行中' : '未运行';
-    $('vMount').textContent = active ? '已挂载' : '未挂载';
+    if (active && ec > 0) {
+      if (mc < ec) {
+        $('vMount').textContent = '部分挂载 ' + mc + '/' + ec;
+        $('vMount').className = 'warn';
+      } else {
+        $('vMount').textContent = '已挂载 ' + mc + '/' + ec;
+        $('vMount').className = '';
+      }
+    } else {
+      $('vMount').textContent = active ? '已挂载' : '未挂载';
+      $('vMount').className = '';
+    }
+    if (s.ENABLE_MOUNT_HIDE !== '1') {
+      $('vHide').textContent = '未开启';
+      $('vHide').className = '';
+    } else if (hc > 0) {
+      $('vHide').textContent = '已注册 ' + hc + ' 条';
+      $('vHide').className = '';
+    } else {
+      $('vHide').textContent = active ? '未注册' : '未启用';
+      $('vHide').className = active ? 'warn' : '';
+    }
     var hist = [];
     if (s.HIST_LOGS && s.HIST_LOGS !== '0') hist.push('电池日志 ' + s.HIST_LOGS + ' 个');
     if (s.HIST_JSON === '1') hist.push('健康历史');
@@ -410,6 +506,14 @@
       $('vHist').textContent = hist.length ? hist.join(' · ') + '（未启用）' : '无历史文件';
     } else {
       $('vHist').textContent = hist.length ? hist.join(' · ') + ' · 守护处理中' : '无历史文件';
+    }
+    var bakCnt = parseInt(s.HIST_BAK_CNT, 10) || 0;
+    var bakKb = parseInt(s.HIST_BAK_KB, 10) || 0;
+    if (bakCnt > 0) {
+      var szTxt = bakKb >= 1024 ? (bakKb / 1024).toFixed(1) + ' MB' : bakKb + ' KB';
+      $('vBak').textContent = '已备份 ' + bakCnt + ' 个 · ' + szTxt;
+    } else {
+      $('vBak').textContent = '暂无备份';
     }
   }
 
@@ -425,13 +529,24 @@
     });
   }
 
-  function buildSettings(enabled, s) {
+  function loadLog() {
+    var box = $('logBox');
+    box.textContent = '读取中...';
+    var cmd = 'MOD=' + shq(MOD) + '; if [ -f "$MOD/mount.log" ]; then tail -n 20 "$MOD/mount.log"; else echo "(暂无日志)"; fi';
+    return kexec(cmd).then(function (r) {
+      box.textContent = (r.stdout || r.stderr || '(无输出)').trim();
+    }).catch(function (e) {
+      box.textContent = '读取失败：' + e;
+    });
+  }
+
+  function buildSettings(enabled) {
     var target = parseInt($('fTargetNum').value, 10);
     if (!(target >= 1 && target <= 100)) target = 78;
     var fakeOn = $('fFakeCycle').checked;
     var fc = parseInt($('fCycleNum').value, 10);
     if (!(fc >= 0 && fc <= 9999)) fc = 80;
-    var dd = parseInt(s.FAKE_DEEP_DISCHG, 10);
+    var dd = parseInt($('fDeepDischg').value, 10);
     if (!(dd >= 0 && dd <= 999999)) dd = 0;
     var values = [
       'ENABLED=' + (enabled ? '1' : '0'),
@@ -441,6 +556,7 @@
       'ENABLE_LOG_CONTENT=' + ($('fLogContent').checked ? '1' : '0'),
       'ENABLE_BCC_PARMS=' + ($('fBccParms').checked ? '1' : '0'),
       'ENABLE_STD_CHARGE_FULL=' + ($('fChargeFull').checked ? '1' : '0'),
+      'ENABLE_DYNAMIC_RM=' + ($('fDynamicRm').checked ? '1' : '0'),
       'ENABLE_STD_UEVENT=' + ($('fUevent').checked ? '1' : '0'),
       'ENABLE_MOUNT_HIDE=' + ($('fMountHide').checked ? '1' : '0'),
       'ENABLE_HISTORY_SPOOF=' + ($('fHistory').checked ? '1' : '0')
@@ -452,10 +568,7 @@
     if (busy) return;
     setBusy(true, enabled ? 'apply' : 'stop');
     paint().then(function () {
-      return readStatus();
-    }).then(function (r) {
-      var s = kv(r.stdout);
-      var conf = buildSettings(enabled, s);
+      var conf = buildSettings(enabled);
       // 配置内容都经过数字/布尔校验，这里再按单引号安全写入
       var lines = [
         'MOD=' + shq(MOD),
@@ -489,6 +602,12 @@
       return new Promise(function (res) { setTimeout(res, 250); });
     }).then(function () {
       if (!enabled) $('fEnabled').checked = false;
+      if (enabled) {
+        setTimeout(function () {
+          if (!document.hidden && !busy) refresh(true).catch(function () {});
+        }, 1250);
+      }
+      if ($('logDetails').open) loadLog();
       return refresh(false);
     }).catch(function (e) {
       toast('操作失败：' + e, 3200);
@@ -503,6 +622,10 @@
   $('fFakeCycle').addEventListener('change', function () {
     $('cycleField').style.display = this.checked ? '' : 'none';
   });
+  $('logDetails').addEventListener('toggle', function () {
+    if (this.open) loadLog();
+  });
+  $('btnLogRefresh').addEventListener('click', function () { loadLog(); });
   $('btnApply').addEventListener('click', function () {
     apply($('fEnabled').checked);
   });

@@ -17,6 +17,7 @@ if [ "$ENABLED" != "1" ]; then
 fi
 
 LOG="$MODDIR/mount.log"
+trim_log "$LOG"
 log() { echo "$(date '+%F %T') [service] $*" >> "$LOG"; }
 
 all_mounted() {
@@ -67,4 +68,14 @@ if [ -f "$pidfile" ]; then
   fi
 fi
 setsid sh "$MODDIR/uevent_daemon.sh" >>"$LOG" 2>&1 </dev/null &
+# 等待守护进程写出 pidfile（最多约 1.5s），方便 WebUI 保存后立即显示“运行中”
+j=0
+while [ $j -lt 15 ]; do
+  if [ -f "$pidfile" ]; then
+    pid=$(cat "$pidfile" 2>/dev/null)
+    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && break
+  fi
+  sleep 0.1 2>/dev/null || sleep 1
+  j=$((j+1))
+done
 exit 0

@@ -26,8 +26,9 @@
 - **WebUI**：KernelSU 管理器内打开，查看当前状态，开关和数值都在页面里改，点「保存并应用」生效
 - **默认关闭**：总开关 `ENABLED=0`，不手动开启时模块不执行任何操作
 - **核心节点**：`battery_fcc`、`battery_soh`、`battery_ui_soh`（目标健康度可设，默认建议值 78%，`design_capacity` 保持真实）
-- **扩展节点**：`battery_log_content`（41 字段）、`bcc_parms`（19 字段）、`charge_full`（µAh）
-- **动态 `uevent`**：守护进程每 3 秒从真实 `power_supply` 节点重建 `uevent`，只替换 `CHARGE_FULL`（以及开启循环次数伪装时的 `CYCLE_COUNT`），SOC/温度/电压/电流保持实时；内容不变时不写盘
+- **扩展节点**：`battery_log_content`（41 字段，静态快照）、`bcc_parms`（19 字段，静态快照）、`charge_full`（µAh）与 `energy_full`（与 `bcc_parms` 中 `qmax_2` 一致）
+- **动态剩余容量**（`ENABLE_DYNAMIC_RM=1`）：按真实 `chip_soc`（缺省回退 `capacity`）与目标满充容量实时计算并覆盖 `battery_rm`、`charge_counter`（`dumpsys battery` / `IHealth` 同源）以及 `uevent` 中的 `CHARGE_COUNTER`，避免出现剩余容量大于满充容量的矛盾
+- **动态 `uevent`**：守护进程每 3 秒从真实 `power_supply` 节点重建 `uevent`，替换 `CHARGE_FULL`（以及 `ENERGY_FULL`、动态 `CHARGE_COUNTER` 和开启循环次数伪装时的 `CYCLE_COUNT`），SOC/温度/电压/电流保持实时；内容不变时不写盘
 - **可选循环次数伪装**：`FAKE_CYCLE` 留空时保留真实循环次数（本机当前约 656）；设为整数后同步覆盖 `cycle_count`、`battery_cc`、`battery_ui_cc`、`aging_ffc_data`、`deep_dischg_counts`
 - **历史数据改写**（`ENABLE_HISTORY_SPOOF=1`，总开关开启后生效）：
   - `/data/vendor/battery/battery-log-*.csv`：改写所有已有行的 `batt_qmax / batt_soh / batt_rm / batt_fcc`，并持续修正之后每 5 秒新追加的行；日志轮转出的新文件也会处理
@@ -35,6 +36,7 @@
   - 首次改写前把原件备份到模块目录的 `history_backup/`（CSV 为 `.gz`，JSON 为原文件，权限 600）
 - **静态假文件自恢复**：`battery_ui_soh`、`bcc_parms` 等 `system` 可写节点被系统服务改写后，守护进程会自动从暂存文件恢复
 - **挂载隐藏**：通过 KernelSU 内置 `kernel_umount` 机制，普通应用（未授权 su、zygote 派生的 app uid）的 mount namespace 中看不到覆盖挂载；root/su、init 命名空间与 system uid 1000（ColorOS 电池服务）仍正常读取
+- **升级保留**：`customize.sh` 在模块更新时自动把旧目录的 `settings.conf`、`history_backup/`、`history_state`、`history_cfg`、`history_json_state` 和 `mount.log` 复制到新版本目录
 - **可逆的显示层**：重启或执行 `cleanup.sh` 立即恢复显示层；历史文件需按下方说明手动还原
 
 ## 环境要求
@@ -67,10 +69,10 @@ zip -r ../batt_spoof.zip . -x '.git/*' -x '*.zip'
 | --- | --- |
 | 启用显示伪装 | 总开关。关闭时什么都不做；保存设置会立即卸载显示挂载并停止守护进程 |
 | 目标健康度 | 1~100 的整数，默认建议 78。满充容量会按 `design_capacity × 目标 / 100` 计算 |
-| 同时伪装循环次数 | 打开后可填循环次数；同时覆盖 `cycle_count`、`battery_cc`、`battery_ui_cc`、`aging_ffc_data` 和深放计数 |
+| 同时伪装循环次数 | 打开后可填循环次数与深放次数；同时覆盖 `cycle_count`、`battery_cc`、`battery_ui_cc`、`aging_ffc_data` 和 `deep_dischg_counts` |
 | 改写历史数据 | 改写电池日志 CSV 和电池健康历史 JSON，并持续处理新写入的数据 |
 | 隐藏显示挂载 | 用 `kernel_umount` 对普通应用隐藏覆盖挂载 |
-| 高级选项 | 单独开关 `battery_log_content`、`bcc_parms`、`charge_full`、动态 `uevent` |
+| 高级选项 | 单独开关 `battery_log_content`、`bcc_parms`、`charge_full / energy_full`、动态剩余容量、动态 `uevent` |
 
 按钮：
 
@@ -91,6 +93,7 @@ FAKE_DEEP_DISCHG=0
 ENABLE_LOG_CONTENT=1
 ENABLE_BCC_PARMS=1
 ENABLE_STD_CHARGE_FULL=1
+ENABLE_DYNAMIC_RM=1
 ENABLE_STD_UEVENT=1
 ENABLE_MOUNT_HIDE=1
 ENABLE_HISTORY_SPOOF=1
@@ -106,8 +109,8 @@ su -c 'sh /data/adb/modules/batt_spoof/service.sh'
 
 ## 历史数据说明
 
-- 电池日志 CSV 由系统 `vendor.oplus.hardware.charger-V10-service` 大约每 5 秒追加一行。守护进程每轮检查各文件大小，只处理上次位置之后完整的行（原地覆盖，不改 inode）；遇到新文件（轮转）或目标值变化时整文件重写。文件末尾尚未写完的半行会留到下一轮再处理。
-- 健康历史 JSON 的 `points` 中，`s` 和 `f` 直接改成目标值和对应容量；`c` 在有 `FAKE_CYCLE` 时按 `c × 假循环 / 真实循环` 换算。每个日期的原始 `c` 记在 `history_json_state` 里，不会每轮重复缩放；关闭循环次数伪装时会尽量还原原始 `c`。
+- 电池日志 CSV 由系统 `vendor.oplus.hardware.charger-V10-service` 大约每 5 秒追加一行。守护进程每轮检查各文件大小，只处理上次位置之后完整的行（原地覆盖，优先使用 `oflag=seek_bytes`，不改 inode）；遇到新文件（轮转）或目标值变化时整文件重写。列数超过表头或首列不是时间戳的粘连异常行会保持原样，不会误改其他列。文件末尾尚未写完的半行会留到下一轮再处理。
+- 健康历史 JSON 的 `points` 中，`s` 和 `f` 直接改成目标值和对应容量；`c` 在有 `FAKE_CYCLE` 时按 `c × 假循环 / 真实循环` 换算。每个日期的原始 `c` 记在 `history_json_state` 里，不会每轮重复缩放；关闭循环次数伪装时会尽量还原原始 `c`。守护进程会缓存文件大小与修改时间，未变化时跳过重复解析（每 10 轮仍兜底复查一次）。
 - 备份只在第一次改写某个文件之前生成一次，之后改目标值不会覆盖备份。备份文件在 `/data/adb/modules/batt_spoof/history_backup/`，目录权限 700、文件权限 600。
 - 需要还原历史文件时，先在 WebUI 点「停止并恢复」（或执行 `cleanup.sh`，或直接关闭总开关并重启），再手动写回：
 
@@ -156,6 +159,7 @@ su -c 'sh /data/adb/modules/batt_spoof/cleanup.sh'
 
 ## 更新记录
 
+- **v0.5.0**：新增动态剩余容量覆盖（`ENABLE_DYNAMIC_RM=1`，同步 `battery_rm`、`charge_counter` 与 `uevent`，消除剩余容量大于满充容量的矛盾）；`ENABLE_STD_CHARGE_FULL` 同步覆盖 `energy_full`；`config.sh` 增加参数合法性校验与 `mount.log` 体积上限（256 KB）；新增 `customize.sh` 在更新时保留配置与历史备份；`history.sh` 跳过粘连异常 CSV 行、尾写改用 `oflag=seek_bytes`、JSON 增加签名缓存并兼容带空格格式；WebUI 显示挂载数 `N/M`、隐藏注册数、历史备份大小、目标不一致提醒、深放次数输入、动态剩余容量开关及折叠运行日志，修正满充容量预测取整偏差 1 mAh 的问题。
 - **v0.4.0**：默认关闭（总开关 `ENABLED=0`）；新增 WebUI（状态显示、设置、手动启用/停止，保存后立即生效）；新增历史数据改写（电池日志 CSV 动态尾部处理 + 健康历史 JSON，首次改写前备份原件）；恢复时等待守护进程完成当前改写再退出。
 - **v0.3.0**：优化 `service.sh` 启动逻辑（不再固定等待 20s）；`uevent` 仅在内容变化时写盘并减少 fork；静态假文件被系统改写后自动恢复；脚本内模块路径统一规范化为绝对路径；`cleanup.sh` 等待守护进程退出；完善作者信息。
 - **v0.2.1**：接入 KernelSU `kernel_umount` 挂载隐藏；新增 `uninstall.sh`；`cleanup.sh` 清理隐藏条目。
