@@ -128,7 +128,17 @@ _h_fix_json() {
   _force="${2:-0}"
   [ -f "$_src" ] || return 0
 
-  _sig="$(_h_filesig "$_src")|$_cfg_tag"
+  _eff_fc="${H_EFF_CYCLE:-$FAKE_CYCLE}"
+  _rc=""
+  if [ -r "$STAGE/real_cycle" ]; then
+    IFS= read -r _rc < "$STAGE/real_cycle"
+  elif ! is_mounted "$PSY/cycle_count"; then
+    _read_line "$PSY/cycle_count"
+    _rc="$_v"
+  fi
+  case "$_rc" in ''|*[!0-9]*|0) _rc="" ;; esac
+
+  _sig="$(_h_filesig "$_src")|$_cfg_tag|$_eff_fc|$_rc"
   H_JSON_TICK=$((H_JSON_TICK + 1))
   if [ "$_force" != "1" ] && [ -n "$H_JSON_SIG" ] && [ "$_sig" = "$H_JSON_SIG" ] && [ "$H_JSON_TICK" -lt 10 ]; then
     return 0
@@ -140,19 +150,10 @@ _h_fix_json() {
   _st_new="$STAGE/oshin.state.new"
   rm -f "$_out" "$_st_new"
 
-  _rc=""
-  if [ -r "$STAGE/real_cycle" ]; then
-    IFS= read -r _rc < "$STAGE/real_cycle"
-  elif ! is_mounted "$PSY/cycle_count"; then
-    _read_line "$PSY/cycle_count"
-    _rc="$_v"
-  fi
-  case "$_rc" in ''|*[!0-9]*|0) _rc="" ;; esac
-
   _has_nl=$(tail -c 1 "$_src" 2>/dev/null | wc -l)
   case "$_has_nl" in ''|*[!0-9]*) _has_nl=0 ;; esac
 
-  awk -v T="$TARGET_HEALTH_PCT" -v F="$H_FCC" -v FC="$FAKE_CYCLE" -v RC="$_rc" \
+  awk -v T="$TARGET_HEALTH_PCT" -v F="$H_FCC" -v FC="$_eff_fc" -v RC="$_rc" \
       -v st="$_st" -v sttmp="$_st_new" -v has_nl="$_has_nl" '
     BEGIN {
       while ((getline l < st) > 0) {
@@ -240,7 +241,7 @@ _h_fix_json() {
         mv "$_st_new" "$_st" 2>/dev/null && chmod 600 "$_st" 2>/dev/null
       fi
     fi
-    H_JSON_SIG="$(_h_filesig "$_src")|$_cfg_tag"
+    H_JSON_SIG="$(_h_filesig "$_src")|$_cfg_tag|$_eff_fc|$_rc"
     _h_log "updated oshin_battery_health.json"
     return 0
   fi

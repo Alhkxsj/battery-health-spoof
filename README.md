@@ -26,17 +26,18 @@
 - **WebUI**：KernelSU 管理器内打开，查看当前状态，开关和数值都在页面里改，点「保存并应用」生效
 - **默认关闭**：总开关 `ENABLED=0`，不手动开启时模块不执行任何操作
 - **核心节点**：`battery_fcc`、`battery_soh`、`battery_ui_soh`（目标健康度可设，默认建议值 78%，`design_capacity` 保持真实）
-- **扩展节点**：`battery_log_content`（41 字段，静态快照）、`bcc_parms`（19 字段，静态快照）、`charge_full`（µAh）与 `energy_full`（与 `bcc_parms` 中 `qmax_2` 一致）
-- **动态剩余容量**（`ENABLE_DYNAMIC_RM=1`）：按真实 `chip_soc`（缺省回退 `capacity`）与目标满充容量实时计算并覆盖 `battery_rm`、`charge_counter`（`dumpsys battery` / `IHealth` 同源）以及 `uevent` 中的 `CHARGE_COUNTER`，避免出现剩余容量大于满充容量的矛盾
-- **动态 `uevent`**：守护进程每 3 秒从真实 `power_supply` 节点重建 `uevent`，替换 `CHARGE_FULL`（以及 `ENERGY_FULL`、动态 `CHARGE_COUNTER` 和开启循环次数伪装时的 `CYCLE_COUNT`），SOC/温度/电压/电流保持实时；内容不变时不写盘
-- **可选循环次数伪装**：`FAKE_CYCLE` 留空时保留真实循环次数（本机当前约 656）；设为整数后同步覆盖 `cycle_count`、`battery_cc`、`battery_ui_cc`、`aging_ffc_data`、`deep_dischg_counts`
+- **扩展节点**：`battery_log_content`（41 字段）、`bcc_parms`（19 字段）、`charge_full`（µAh）与 `energy_full`（与 `bcc_parms` 中 `qmax_2` 一致）；守护进程在私有 `sysfs` 命名空间中持续读取底层真实值并动态同步，不再停留在开启瞬间的静态快照
+- **动态剩余容量**（`ENABLE_DYNAMIC_RM=1`）：按真实 `chip_soc`（缺省回退 `capacity`）与目标满充容量实时计算并覆盖 `battery_rm`、`charge_counter`（`dumpsys battery` / `IHealth` 同源）以及 `uevent` 中的 `CHARGE_COUNTER`，随充放电实时变化
+- **动态 `uevent`**：守护进程启动时自动迁出应用 cgroup（避免关闭管理器后被系统查杀/冻结），每 3 秒从底层真实 `power_supply` 节点重建 `uevent`，实时更新电量/电压/电流/温度/状态/剩余容量与循环次数；内容不变时不写盘
+- **可选循环次数与深放次数伪装（动态递增）**：`FAKE_CYCLE` 留空时保留真实循环次数；设为整数后同步覆盖 `cycle_count`、`battery_cc`、`battery_ui_cc`、`aging_ffc_data`、`deep_dischg_counts`，并记录设定时的真实基准值，后续继续充电或深放时按真实增量自动递增（重启后保持连续）
 - **历史数据改写**（`ENABLE_HISTORY_SPOOF=1`，总开关开启后生效）：
   - `/data/vendor/battery/battery-log-*.csv`：改写所有已有行的 `batt_qmax / batt_soh / batt_rm / batt_fcc`，并持续修正之后每 5 秒新追加的行；日志轮转出的新文件也会处理
   - `/data/user_de/0/com.oplus.battery/files/oshin_battery_health.json`：改写 `points` 里每天的 `s`（健康度）、`f`（容量）、`c`（循环次数，开启循环伪装时按真实循环比例换算）；系统重写这个文件后会自动再次修正
   - 首次改写前把原件备份到模块目录的 `history_backup/`（CSV 为 `.gz`，JSON 为原文件，权限 600）
 - **静态假文件自恢复**：`battery_ui_soh`、`bcc_parms` 等 `system` 可写节点被系统服务改写后，守护进程会自动从暂存文件恢复
 - **挂载隐藏**：通过 KernelSU 内置 `kernel_umount` 机制，普通应用（未授权 su、zygote 派生的 app uid）的 mount namespace 中看不到覆盖挂载；root/su、init 命名空间与 system uid 1000（ColorOS 电池服务）仍正常读取
-- **升级保留**：`customize.sh` 在模块更新时自动把旧目录的 `settings.conf`、`history_backup/`、`history_state`、`history_cfg`、`history_json_state` 和 `mount.log` 复制到新版本目录
+- **WebUI 状态显示**：直接显示当前伪装值与本机原始深放次数（`deep_dischg_counts`）、原始循环次数及实时剩余容量
+- **升级保留**：`customize.sh` 在模块更新时自动把旧目录的 `settings.conf`、`cycle_base`、`history_backup/`、`history_state`、`history_cfg`、`history_json_state` 和 `mount.log` 复制到新版本目录
 - **可逆的显示层**：重启或执行 `cleanup.sh` 立即恢复显示层；历史文件需按下方说明手动还原
 
 ## 环境要求
@@ -163,6 +164,7 @@ su -c 'sh /data/adb/modules/batt_spoof/cleanup.sh'
 
 ## 更新记录
 
+- **v0.6.0**：修复开启伪装后充电时各项数值停滞不增的问题——守护进程启动时自动迁出应用 cgroup（防止从 WebUI 启动后被系统冻结/查杀），并在独立私有 mount namespace 挂载底层真实 `sysfs`；`battery_rm`、`charge_counter`、`uevent`、`battery_log_content`、`bcc_parms` 随充电实时刷新；`FAKE_CYCLE` 与 `FAKE_DEEP_DISCHG` 按设定时的真实基准值随后续充电/深放自动递增（跨重启连续）；WebUI 状态页新增显示本机原始深放次数、实时剩余容量及原始循环对照。
 - **v0.5.1**：补齐标准模块刷机包结构（`META-INF/com/google/android/update-binary` 与 `updater-script`），兼容 Magisk / KernelSU / APatch 刷入；调整 `customize.sh` 权限循环跳过自身；补充 GitHub Release 成品包与安装说明，避免误刷源码压缩包导致 `module.prop` 未找到。
 - **v0.5.0**：新增动态剩余容量覆盖（`ENABLE_DYNAMIC_RM=1`，同步 `battery_rm`、`charge_counter` 与 `uevent`，消除剩余容量大于满充容量的矛盾）；`ENABLE_STD_CHARGE_FULL` 同步覆盖 `energy_full`；`config.sh` 增加参数合法性校验与 `mount.log` 体积上限（256 KB）；新增 `customize.sh` 在更新时保留配置与历史备份；`history.sh` 跳过粘连异常 CSV 行、尾写改用 `oflag=seek_bytes`、JSON 增加签名缓存并兼容带空格格式；WebUI 显示挂载数 `N/M`、隐藏注册数、历史备份大小、目标不一致提醒、深放次数输入、动态剩余容量开关及折叠运行日志，修正满充容量预测取整偏差 1 mAh 的问题。
 - **v0.4.0**：默认关闭（总开关 `ENABLED=0`）；新增 WebUI（状态显示、设置、手动启用/停止，保存后立即生效）；新增历史数据改写（电池日志 CSV 动态尾部处理 + 健康历史 JSON，首次改写前备份原件）；恢复时等待守护进程完成当前改写再退出。

@@ -52,3 +52,4 @@ if awk -v d="$FAKE" '$5==d{f=1} END{exit !f}' /proc/1/mountinfo; then
 else
   echo "skip tmpfs $FAKE (not mounted)"
 fi
+rmdir "$MODDIR/.rsys" 2>/dev/null || true

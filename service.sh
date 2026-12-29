@@ -59,18 +59,19 @@ if [ "$ENABLE_MOUNT_HIDE" = "1" ]; then
   fi
 fi
 
-# 启用后统一启动守护进程：负责动态 uevent、静态文件自恢复、历史数据改写
+# 启用后统一启动守护进程：负责动态剩余容量/循环/深放/uevent、静态文件自恢复、历史数据改写
 pidfile="$MODDIR/daemon.pid"
 if [ -f "$pidfile" ]; then
   pid=$(cat "$pidfile" 2>/dev/null)
   if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
     exit 0
   fi
+  rm -f "$pidfile"
 fi
-setsid sh "$MODDIR/uevent_daemon.sh" >>"$LOG" 2>&1 </dev/null &
-# 等待守护进程写出 pidfile（最多约 1.5s），方便 WebUI 保存后立即显示“运行中”
+setsid /system/bin/sh "$MODDIR/uevent_daemon.sh" </dev/null >/dev/null 2>&1 &
+# 等待守护进程完成 cgroup 迁出与私有命名空间初始化并写出 pidfile（最多约 2.5s）
 j=0
-while [ $j -lt 15 ]; do
+while [ $j -lt 25 ]; do
   if [ -f "$pidfile" ]; then
     pid=$(cat "$pidfile" 2>/dev/null)
     [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && break

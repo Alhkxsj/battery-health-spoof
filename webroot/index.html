@@ -154,8 +154,11 @@
       <div><label>满充容量</label><b id="vFcc">--</b></div>
       <div><label>设计容量</label><b id="vDesign">--</b></div>
       <div><label>循环次数</label><b id="vCycle">--</b></div>
+      <div><label>深放次数</label><b id="vDeep">--</b></div>
       <div><label>当前电量</label><b id="vCap">--</b></div>
+      <div><label>剩余容量</label><b id="vRm">--</b></div>
     </div>
+    <div class="line"><span>本机原始深放</span><span id="vRealDeep">--</span></div>
     <div class="line"><span>后台守护</span><span id="vDaemon">--</span></div>
     <div class="line"><span>显示挂载</span><span id="vMount">--</span></div>
     <div class="line"><span>挂载隐藏</span><span id="vHide">--</span></div>
@@ -194,12 +197,12 @@
         <b>循环次数</b>
         <span class="num"><input type="number" id="fCycleNum" min="0" max="9999" step="1"> 次</span>
       </div>
-      <div class="hint">会同步覆盖 cycle_count、battery_cc、battery_ui_cc 和 aging_ffc_data</div>
+      <div class="hint" id="cycleHint">会同步覆盖 cycle_count、battery_cc、battery_ui_cc 和 aging_ffc_data，并随真实充电自动递增</div>
       <div class="top sub-top">
         <b>深放次数</b>
         <span class="num"><input type="number" id="fDeepDischg" min="0" max="999999" step="1"> 次</span>
       </div>
-      <div class="hint">对应 deep_dischg_counts，避免低循环配合过高深放计数</div>
+      <div class="hint" id="deepHint">对应 deep_dischg_counts，会随真实深放自动递增</div>
     </div>
 
     <div class="row">
@@ -221,11 +224,11 @@
     <details>
       <summary>高级选项</summary>
       <div class="row">
-        <div class="t"><b>battery_log_content</b><small>日志快照里的 qmax / soh / rm / fcc（静态）</small></div>
+        <div class="t"><b>battery_log_content</b><small>日志快照里的 qmax / soh / rm / fcc（随充电动态刷新）</small></div>
         <label class="sw"><input type="checkbox" id="fLogContent"><span></span></label>
       </div>
       <div class="row">
-        <div class="t"><b>bcc_parms</b><small>电量计 qmax 参数（静态）</small></div>
+        <div class="t"><b>bcc_parms</b><small>电量计 qmax 参数（随充电动态刷新）</small></div>
         <label class="sw"><input type="checkbox" id="fBccParms"><span></span></label>
       </div>
       <div class="row">
@@ -342,11 +345,27 @@
       'echo "ENABLE_MOUNT_HIDE=$ENABLE_MOUNT_HIDE"',
       'echo "ENABLE_HISTORY_SPOOF=$ENABLE_HISTORY_SPOOF"',
       'echo "DESIGN=$(cat "$BATT/design_capacity" 2>/dev/null)"',
-      'echo "FCC=$(cat "$BATT/battery_fcc" 2>/dev/null)"',
-      'echo "SOH=$(cat "$BATT/battery_soh" 2>/dev/null)"',
-      'echo "CYCLE=$(cat "$PSY/cycle_count" 2>/dev/null)"',
-      'echo "CAP=$(cat "$PSY/capacity" 2>/dev/null)"',
-      'echo "STATUS=$(cat "$PSY/status" 2>/dev/null)"',
+      'INIT_NS=""; command -v nsenter >/dev/null 2>&1 && INIT_NS="nsenter -t 1 -m --"',
+      'echo "FCC=$($INIT_NS cat "$BATT/battery_fcc" 2>/dev/null)"',
+      'echo "SOH=$($INIT_NS cat "$BATT/battery_soh" 2>/dev/null)"',
+      'echo "RM=$($INIT_NS cat "$BATT/battery_rm" 2>/dev/null)"',
+      'echo "CYCLE=$($INIT_NS cat "$PSY/cycle_count" 2>/dev/null)"',
+      'echo "DEEP_DISCHG=$($INIT_NS cat "$COMMON/deep_dischg_counts" 2>/dev/null)"',
+      'echo "CAP=$($INIT_NS cat "$PSY/capacity" 2>/dev/null)"',
+      'echo "STATUS=$($INIT_NS cat "$PSY/status" 2>/dev/null)"',
+      'REAL_CYCLE=""; REAL_DEEP_DISCHG=""',
+      'while IFS="=" read -r _rk _rv; do',
+      '  echo "$_rk=$_rv"',
+      '  case "$_rk" in',
+      '    REAL_CYCLE) REAL_CYCLE="$_rv" ;;',
+      '    REAL_DEEP_DISCHG) REAL_DEEP_DISCHG="$_rv" ;;',
+      '  esac',
+      'done <<EOF',
+      '$(read_real_sysfs_vals "$MODDIR")',
+      'EOF',
+      'ensure_cycle_base "$MODDIR" "$REAL_CYCLE" "$REAL_DEEP_DISCHG"',
+      'echo "EFF_CYCLE=$(calc_effective_cycle "$REAL_CYCLE")"',
+      'echo "EFF_DEEP_DISCHG=$(calc_effective_deep "$REAL_DEEP_DISCHG")"',
       'mc=0; ec=0',
       'while IFS="|" read -r _n _d _m _o; do',
       '  [ -n "$_d" ] || continue',
@@ -423,8 +442,8 @@
     $('fTargetNum').value = s.TARGET_HEALTH_PCT || 78;
     $('fTargetRange').value = s.TARGET_HEALTH_PCT || 78;
     $('fFakeCycle').checked = !!s.FAKE_CYCLE;
-    $('fCycleNum').value = s.FAKE_CYCLE || 80;
-    $('fDeepDischg').value = s.FAKE_DEEP_DISCHG || 0;
+    $('fCycleNum').value = s.EFF_CYCLE || s.FAKE_CYCLE || 80;
+    $('fDeepDischg').value = (s.EFF_DEEP_DISCHG !== undefined && s.EFF_DEEP_DISCHG !== '') ? s.EFF_DEEP_DISCHG : (s.FAKE_DEEP_DISCHG || 0);
     $('fHistory').checked = s.ENABLE_HISTORY_SPOOF === '1';
     $('fMountHide').checked = s.ENABLE_MOUNT_HIDE === '1';
     $('fLogContent').checked = s.ENABLE_LOG_CONTENT === '1';
@@ -472,8 +491,32 @@
     $('bigSub').className = 'big-sub' + (subWarn ? ' warn' : '');
     $('vFcc').textContent = (fcc > 0 ? fcc : '--') + ' mAh';
     $('vDesign').textContent = (d > 0 ? d : '--') + ' mAh';
-    $('vCycle').textContent = (s.CYCLE || '--') + ' 次';
+    var cycTxt = (s.CYCLE || '--') + ' 次';
+    if (s.FAKE_CYCLE && s.REAL_CYCLE && s.CYCLE && s.REAL_CYCLE !== s.CYCLE) {
+      cycTxt = s.CYCLE + ' 次 (原 ' + s.REAL_CYCLE + ')';
+    }
+    $('vCycle').textContent = cycTxt;
+    var deepDisp = (s.DEEP_DISCHG !== undefined && s.DEEP_DISCHG !== '') ? s.DEEP_DISCHG : '--';
+    var realDeep = (s.REAL_DEEP_DISCHG !== undefined && s.REAL_DEEP_DISCHG !== '') ? s.REAL_DEEP_DISCHG : '';
+    var deepTxt = deepDisp + ' 次';
+    if (realDeep && deepDisp !== '--' && realDeep !== deepDisp) {
+      deepTxt = deepDisp + ' 次 (原 ' + realDeep + ')';
+    }
+    $('vDeep').textContent = deepTxt;
     $('vCap').textContent = (s.CAP || '--') + '%' + (s.STATUS ? ' · ' + s.STATUS : '');
+    var rm = parseInt(s.RM, 10);
+    $('vRm').textContent = (rm >= 0 ? rm : '--') + ' mAh';
+    if (realDeep) {
+      $('vRealDeep').textContent = (deepDisp !== '--' && deepDisp !== realDeep)
+        ? (realDeep + ' 次（当前显示 ' + deepDisp + ' 次）')
+        : (realDeep + ' 次');
+    } else {
+      $('vRealDeep').textContent = deepDisp + ' 次';
+    }
+    $('cycleHint').textContent = '覆盖 cycle_count / battery_cc 等' +
+      (s.REAL_CYCLE ? ('（本机原始 ' + s.REAL_CYCLE + ' 次）') : '') + '，随真实充电自动递增';
+    $('deepHint').textContent = '对应 deep_dischg_counts' +
+      (realDeep ? ('（本机原始 ' + realDeep + ' 次）') : '') + '，随真实深放自动递增';
     $('vDaemon').textContent = daemon ? '运行中' : '未运行';
     if (active && ec > 0) {
       if (mc < ec) {
@@ -572,10 +615,24 @@
       // 配置内容都经过数字/布尔校验，这里再按单引号安全写入
       var lines = [
         'MOD=' + shq(MOD),
+        'MODDIR="$MOD"',
         'mkdir -p "$MOD"',
+        '. "$MOD/config.sh" 2>/dev/null',
+        'BASE_C=""; BASE_D=""',
+        'while IFS="=" read -r _rk _rv; do',
+        '  case "$_rk" in',
+        '    REAL_CYCLE) BASE_C="$_rv" ;;',
+        '    REAL_DEEP_DISCHG) BASE_D="$_rv" ;;',
+        '  esac',
+        'done <<EOF',
+        '$(read_real_sysfs_vals "$MOD")',
+        'EOF',
         'cat > "$MOD/settings.conf.tmp" <<\'__BATT_EOF__\'',
         conf + '__BATT_EOF__',
+        '[ -n "$BASE_C" ] && printf "BASE_REAL_CYCLE=%s\\n" "$BASE_C" >> "$MOD/settings.conf.tmp"',
+        '[ -n "$BASE_D" ] && printf "BASE_REAL_DEEP_DISCHG=%s\\n" "$BASE_D" >> "$MOD/settings.conf.tmp"',
         'mv "$MOD/settings.conf.tmp" "$MOD/settings.conf"',
+        'rm -f "$MOD/cycle_base"',
         'chmod 600 "$MOD/settings.conf" 2>/dev/null'
       ];
       if (enabled) {

@@ -11,7 +11,7 @@ done
 # 模块更新时，把旧目录中的配置、历史备份与状态迁移过来，避免被覆盖丢失
 if [ -d "$OLDMOD" ] && [ "$OLDMOD" != "$MODPATH" ]; then
   preserved=0
-  for name in settings.conf history_state history_cfg history_json_state mount.log; do
+  for name in settings.conf cycle_base history_state history_cfg history_json_state mount.log; do
     if [ -f "$OLDMOD/$name" ]; then
       cp -af "$OLDMOD/$name" "$MODPATH/$name" 2>/dev/null && preserved=$((preserved + 1))
     fi

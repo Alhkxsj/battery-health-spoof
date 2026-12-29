@@ -67,10 +67,25 @@ RAW_FCC=$(( FCC - 10 * TARGET_HEALTH_PCT ))
 read_real_soc
 REAL_SOC="$_v"
 FAKE_RM=$(( (FCC * REAL_SOC + 50) / 100 ))
-# 记录挂载前的真实循环次数，供历史数据改写按比例换算（FAKE_CYCLE 开启时用）
-if ! is_mounted "$PSY/cycle_count"; then
-  _read_line "$PSY/cycle_count"
-  case "$_v" in ''|*[!0-9]*) ;; *) printf '%s\n' "$_v" > "$STAGE/real_cycle" ;; esac
+# 读取挂载前的真实循环与深放次数（已挂载时通过私有 sysfs 读取），用于增量计算与历史换算
+REAL_CYCLE=""
+REAL_DEEP_DISCHG=""
+while IFS='=' read -r _rk _rv; do
+  case "$_rk" in
+    REAL_CYCLE) REAL_CYCLE="$_rv" ;;
+    REAL_DEEP_DISCHG) REAL_DEEP_DISCHG="$_rv" ;;
+  esac
+done <<EOF
+$(read_real_sysfs_vals "$MODDIR")
+EOF
+ensure_cycle_base "$MODDIR" "$REAL_CYCLE" "$REAL_DEEP_DISCHG"
+case "$REAL_CYCLE" in ''|*[!0-9]*) ;; *) printf '%s\n' "$REAL_CYCLE" > "$STAGE/real_cycle" ;; esac
+case "$REAL_DEEP_DISCHG" in ''|*[!0-9]*) ;; *) printf '%s\n' "$REAL_DEEP_DISCHG" > "$STAGE/real_deep_dischg" ;; esac
+EFF_CYCLE=""
+EFF_DEEP="$FAKE_DEEP_DISCHG"
+if [ -n "$FAKE_CYCLE" ]; then
+  EFF_CYCLE=$(calc_effective_cycle "$REAL_CYCLE")
+  EFF_DEEP=$(calc_effective_deep "$REAL_DEEP_DISCHG")
 fi
 
 # 核心 3 节点
@@ -118,26 +133,26 @@ if [ "$ENABLE_DYNAMIC_RM" = "1" ]; then
   [ -r "$PSY/charge_counter" ] && printf '%s\n' "$(( FAKE_RM * 1000 ))" > "$STAGE/charge_counter"
 fi
 
-# 可选：FAKE_CYCLE 同步覆盖循环相关节点
+# 可选：FAKE_CYCLE 同步覆盖循环与深放相关节点（按真实增量动态递增）
 if [ -n "$FAKE_CYCLE" ]; then
-  printf '%s\n' "$FAKE_CYCLE" > "$STAGE/cycle_count"
-  printf '%s\n' "$FAKE_CYCLE" > "$STAGE/battery_cc"
-  printf '%s\n' "$FAKE_CYCLE" > "$STAGE/battery_ui_cc"
-  awk -F, -v OFS=, -v c="$FAKE_CYCLE" \
+  printf '%s\n' "$EFF_CYCLE" > "$STAGE/cycle_count"
+  printf '%s\n' "$EFF_CYCLE" > "$STAGE/battery_cc"
+  printf '%s\n' "$EFF_CYCLE" > "$STAGE/battery_ui_cc"
+  awk -F, -v OFS=, -v c="$EFF_CYCLE" \
       '{ if (NF >= 5) { $5=c } print }' \
       "$BATT/aging_ffc_data" > "$STAGE/aging_ffc_data" 2>>"$LOG" || {
     log "generate aging_ffc_data FAILED"
   }
-  printf '%s\n' "$FAKE_DEEP_DISCHG" > "$STAGE/deep_dischg_counts"
+  printf '%s\n' "$EFF_DEEP" > "$STAGE/deep_dischg_counts"
 fi
 
 # P2：动态 uevent 初始文件（运行后由 uevent_daemon.sh 周期重建）
 if [ "$ENABLE_STD_UEVENT" = "1" ]; then
-  build_uevent "$FCC" "$RM_OVERRIDE" "$EF_OVERRIDE" > "$STAGE/uevent"
+  build_uevent "$FCC" "$RM_OVERRIDE" "$EF_OVERRIDE" "$EFF_CYCLE" > "$STAGE/uevent"
 fi
 
 chmod 644 "$STAGE"/* 2>/dev/null
-log "target=${TARGET_HEALTH_PCT}% design=${DESIGN} fcc=${FCC} soc=${REAL_SOC} rm=${FAKE_RM} qmax=${QMAX1}/${QMAX2} raw_fcc=${RAW_FCC} cycle=${FAKE_CYCLE:-real} dyn_rm=${ENABLE_DYNAMIC_RM}"
+log "target=${TARGET_HEALTH_PCT}% design=${DESIGN} fcc=${FCC} soc=${REAL_SOC} rm=${FAKE_RM} qmax=${QMAX1}/${QMAX2} raw_fcc=${RAW_FCC} cycle=${EFF_CYCLE:-real}(real=${REAL_CYCLE:-?}) deep=${EFF_DEEP}(real=${REAL_DEEP_DISCHG:-?}) dyn_rm=${ENABLE_DYNAMIC_RM}"
 
 # 3) 确保带 sysfs_battery_supply 标签的 tmpfs 已挂在 init 命名空间的 $FAKE
 if awk -v d="$FAKE" '$5==d{f=1} END{exit !f}' /proc/1/mountinfo; then
