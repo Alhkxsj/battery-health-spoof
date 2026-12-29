@@ -1,9 +1,11 @@
 # batt_spoof customize.sh — 安装/更新时保留用户配置与历史备份
 OLDMOD="/data/adb/modules/batt_spoof"
 
-# 仅对脚本设可执行权限，webroot 由 KernelSU 自动处理
+# 仅对脚本设可执行权限，webroot 由管理器自动处理
 for f in "$MODPATH"/*.sh; do
-  [ -f "$f" ] && set_perm "$f" 0 0 0755
+  [ -f "$f" ] || continue
+  [ "$(basename "$f")" = "customize.sh" ] && continue
+  set_perm "$f" 0 0 0755
 done
 
 # 模块更新时，把旧目录中的配置、历史备份与状态迁移过来，避免被覆盖丢失
@@ -22,4 +24,4 @@ if [ -d "$OLDMOD" ] && [ "$OLDMOD" != "$MODPATH" ]; then
   fi
 fi
 
-ui_print "- 默认关闭，重启后在 KernelSU 模块 WebUI 中手动开启"
+ui_print "- 默认关闭，重启后在模块 WebUI 中手动开启"

@@ -47,15 +47,19 @@
 
 ## 安装
 
-仓库根目录就是模块目录（`module.prop`、`post-fs-data.sh`、`service.sh`、`webroot/` 等在最外层）：
+**推荐直接从 [Releases](https://github.com/Alhkxsj/battery-health-spoof/releases) 下载现成的模块安装包（`batt_spoof-v*.zip`）。**
+
+> ⚠️ **不要直接点击 GitHub 页面的 `Code → Download ZIP`**。源码压缩包外层多套了一层仓库目录，刷入时管理器找不到根目录下的 `module.prop`，会报 `specified file not found in archive`（未找到指定文件）。
+
+如需自行从源码打包，仓库根目录就是模块目录（`module.prop`、`META-INF/`、`post-fs-data.sh`、`service.sh`、`webroot/` 等在最外层）：
 
 ```sh
 git clone https://github.com/Alhkxsj/battery-health-spoof.git
 cd battery-health-spoof
-zip -r ../batt_spoof.zip . -x '.git/*' -x '*.zip'
+zip -r ../batt_spoof.zip . -x '.git/*' -x '.gitignore' -x '*.zip'
 ```
 
-在 KernelSU 管理器中「安装模块」选择 `batt_spoof.zip`，安装完成后**重启一次**。重启后在 KernelSU 管理器的模块页面点开 WebUI，打开「启用显示伪装」并设置目标健康度，点「保存并应用」即可立即生效。
+在 KernelSU / APatch / Magisk 管理器中「安装模块」选择 `batt_spoof-v*.zip`，安装完成后**重启一次**。重启后在模块页面点开 WebUI，打开「启用显示伪装」并设置目标健康度，点「保存并应用」即可立即生效。
 
 > 模块运行期会在 `/data/adb/modules/batt_spoof/` 生成 `fake/`、`stage/`、`mount.log`、`daemon.pid`、`settings.conf`、`history_state`、`history_cfg`、`history_json_state`、`history_backup/`，这些属于运行时文件，不提交到仓库。
 
@@ -159,6 +163,7 @@ su -c 'sh /data/adb/modules/batt_spoof/cleanup.sh'
 
 ## 更新记录
 
+- **v0.5.1**：补齐标准模块刷机包结构（`META-INF/com/google/android/update-binary` 与 `updater-script`），兼容 Magisk / KernelSU / APatch 刷入；调整 `customize.sh` 权限循环跳过自身；补充 GitHub Release 成品包与安装说明，避免误刷源码压缩包导致 `module.prop` 未找到。
 - **v0.5.0**：新增动态剩余容量覆盖（`ENABLE_DYNAMIC_RM=1`，同步 `battery_rm`、`charge_counter` 与 `uevent`，消除剩余容量大于满充容量的矛盾）；`ENABLE_STD_CHARGE_FULL` 同步覆盖 `energy_full`；`config.sh` 增加参数合法性校验与 `mount.log` 体积上限（256 KB）；新增 `customize.sh` 在更新时保留配置与历史备份；`history.sh` 跳过粘连异常 CSV 行、尾写改用 `oflag=seek_bytes`、JSON 增加签名缓存并兼容带空格格式；WebUI 显示挂载数 `N/M`、隐藏注册数、历史备份大小、目标不一致提醒、深放次数输入、动态剩余容量开关及折叠运行日志，修正满充容量预测取整偏差 1 mAh 的问题。
 - **v0.4.0**：默认关闭（总开关 `ENABLED=0`）；新增 WebUI（状态显示、设置、手动启用/停止，保存后立即生效）；新增历史数据改写（电池日志 CSV 动态尾部处理 + 健康历史 JSON，首次改写前备份原件）；恢复时等待守护进程完成当前改写再退出。
 - **v0.3.0**：优化 `service.sh` 启动逻辑（不再固定等待 20s）；`uevent` 仅在内容变化时写盘并减少 fork；静态假文件被系统改写后自动恢复；脚本内模块路径统一规范化为绝对路径；`cleanup.sh` 等待守护进程退出；完善作者信息。

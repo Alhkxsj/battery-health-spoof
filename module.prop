@@ -1,6 +1,6 @@
 id=batt_spoof
 name=Battery Health Display Spoof (PLC110)
-version=v0.5.0
-versionCode=6
+version=v0.5.1
+versionCode=7
 author=Alhkxsj
 description=PLC110 battery health display overlay with WebUI (default off), dynamic capacity/uevent sync, and live history rewrite; by @Alhkxsj on Coolapk/GitHub
